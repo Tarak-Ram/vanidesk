@@ -1,0 +1,58 @@
+import 'dotenv/config';
+
+function num(name: string, fallback: number): number {
+  const v = process.env[name];
+  return v === undefined || v === '' ? fallback : Number(v);
+}
+
+export const config = {
+  port: num('PORT', 8080),
+  /** Public base URL, e.g. https://vanidesk-xyz.a.run.app or your ngrok URL. Needed for Twilio. */
+  publicUrl: (process.env.PUBLIC_URL || '').replace(/\/$/, ''),
+  timezone: process.env.BUSINESS_TIMEZONE || 'Asia/Kolkata',
+  dataFile: process.env.DATA_FILE || 'data/db.json',
+
+  gemini: {
+    apiKey: process.env.GEMINI_API_KEY || '',
+    /** Real-time voice model (Gemini Live API). */
+    liveModel: process.env.GEMINI_LIVE_MODEL || 'gemini-3.1-flash-live-preview',
+    /** Cheap text model for WhatsApp replies and call summaries. */
+    textModel: process.env.GEMINI_TEXT_MODEL || 'gemini-2.5-flash',
+    voiceName: process.env.GEMINI_VOICE || 'Kore',
+    /** Voice activity detection tuning — helps barge-in on noisy phone lines. */
+    vadSilenceMs: num('VAD_SILENCE_MS', 600),
+    vadPrefixPaddingMs: num('VAD_PREFIX_PADDING_MS', 200),
+    vadStartSensitivity: (process.env.VAD_START_SENSITIVITY || 'LOW') as 'LOW' | 'HIGH',
+    vadEndSensitivity: (process.env.VAD_END_SENSITIVITY || 'HIGH') as 'LOW' | 'HIGH',
+  },
+
+  twilio: {
+    accountSid: process.env.TWILIO_ACCOUNT_SID || '',
+    authToken: process.env.TWILIO_AUTH_TOKEN || '',
+    phoneNumber: process.env.TWILIO_PHONE_NUMBER || '',
+    validateSignature: process.env.TWILIO_VALIDATE_SIGNATURE === 'true',
+  },
+
+  /** Owner / staff phone for human handoff (E.164, e.g. +9198xxxxxxx). */
+  handoffPhone: process.env.HANDOFF_PHONE || '',
+
+  /**
+   * Unit economics — USD rates. Defaults are approximate Gemini Live paid-tier
+   * prices (check https://ai.google.dev/gemini-api/docs/pricing) and India
+   * inbound telephony (~₹0.4/min). Override in .env.
+   */
+  pricing: {
+    liveInputPerMTokAudio: num('PRICE_LIVE_IN_AUDIO_PER_MTOK', 2.1),
+    liveOutputPerMTokAudio: num('PRICE_LIVE_OUT_AUDIO_PER_MTOK', 8.5),
+    liveInputPerMTokText: num('PRICE_LIVE_IN_TEXT_PER_MTOK', 0.35),
+    liveOutputPerMTokText: num('PRICE_LIVE_OUT_TEXT_PER_MTOK', 1.5),
+    textInputPerMTok: num('PRICE_TEXT_IN_PER_MTOK', 0.3),
+    textOutputPerMTok: num('PRICE_TEXT_OUT_PER_MTOK', 2.5),
+    telephonyPerMinUsd: num('PRICE_TELEPHONY_PER_MIN', 0.005),
+    usdToInr: num('USD_TO_INR', 85),
+    receptionistMonthlyInr: num('RECEPTIONIST_MONTHLY_INR', 18000),
+    receptionistCallsPerMonth: num('RECEPTIONIST_CALLS_PER_MONTH', 1500),
+  },
+};
+
+export type AppConfig = typeof config;

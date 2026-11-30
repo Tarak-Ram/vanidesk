@@ -1,0 +1,159 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'fs';
+import { dirname } from 'path';
+import { config } from '../config';
+import { defaultBusiness } from './default-business';
+import { Booking, BusinessProfile, Channel, Conversation, Db, FollowUp } from './types';
+import { freeSlots, nowIso } from './time';
+
+/**
+ * Tiny JSON-file store. Good enough for a prototype and a demo;
+ * the interface is small so it can be swapped for PostgreSQL later.
+ */
+@Injectable()
+export class StoreService {
+  private readonly log = new Logger(StoreService.name);
+  private db: Db;
+  private saveTimer?: NodeJS.Timeout;
+
+  constructor() {
+    this.db = this.load();
+  }
+
+  private load(): Db {
+    const file = config.dataFile;
+    if (existsSync(file)) {
+      try {
+        return JSON.parse(readFileSync(file, 'utf8')) as Db;
+      } catch (e) {
+        this.log.error(`Could not read ${file}, starting fresh: ${e}`);
+      }
+    }
+    return { business: structuredClone(defaultBusiness), bookings: [], conversations: [], followUps: [] };
+  }
+
+  /** Debounced atomic write. */
+  private persist() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => this.flush(), 200);
+  }
+
+  flush() {
+    const file = config.dataFile;
+    mkdirSync(dirname(file), { recursive: true });
+    const tmp = `${file}.tmp`;
+    writeFileSync(tmp, JSON.stringify(this.db, null, 2));
+    renameSync(tmp, file);
+  }
+
+  // ---------- business ----------
+  getBusiness(): BusinessProfile {
+    return this.db.business;
+  }
+
+  setBusiness(b: BusinessProfile) {
+    this.db.business = b;
+    this.persist();
+  }
+
+  // ---------- bookings ----------
+  listBookings(): Booking[] {
+    return [...this.db.bookings].sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+  }
+
+  getBooking(id: string) {
+    return this.db.bookings.find((b) => b.id === id);
+  }
+
+  findBookings(query: { phone?: string; name?: string }): Booking[] {
+    const phone = query.phone?.replace(/\D/g, '').slice(-10);
+    const name = query.name?.toLowerCase().trim();
+    return this.db.bookings.filter(
+      (b) =>
+        b.status !== 'cancelled' &&
+        ((phone && b.phone?.replace(/\D/g, '').endsWith(phone)) ||
+          (name && b.customerName.toLowerCase().includes(name))),
+    );
+  }
+
+  availableSlots(date: string, durationMin?: number): string[] {
+    const taken = this.db.bookings
+      .filter((b) => b.date === date && b.status !== 'cancelled')
+      .map((b) => {
+        const svc = this.db.business.services.find((s) => s.name === b.service);
+        return { time: b.time, durationMin: svc?.durationMin ?? this.db.business.slotMinutes };
+      });
+    return freeSlots(this.db.business, date, taken, durationMin);
+  }
+
+  createBooking(input: Omit<Booking, 'id' | 'status' | 'createdAt' | 'updatedAt'>): Booking {
+    const b: Booking = { ...input, id: shortId(), status: 'booked', createdAt: nowIso(), updatedAt: nowIso() };
+    this.db.bookings.push(b);
+    this.persist();
+    return b;
+  }
+
+  updateBooking(id: string, patch: Partial<Booking>): Booking | undefined {
+    const b = this.getBooking(id);
+    if (!b) return undefined;
+    Object.assign(b, patch, { updatedAt: nowIso() });
+    this.persist();
+    return b;
+  }
+
+  // ---------- conversations ----------
+  createConversation(channel: Channel, direction: 'inbound' | 'outbound', customerPhone?: string): Conversation {
+    const c: Conversation = {
+      id: randomUUID(),
+      channel,
+      direction,
+      customerPhone,
+      startedAt: nowIso(),
+      transcript: [],
+      toolCalls: [],
+      usage: { audioInTokens: 0, audioOutTokens: 0, textInTokens: 0, textOutTokens: 0 },
+    };
+    this.db.conversations.push(c);
+    this.persist();
+    return c;
+  }
+
+  saveConversation(_c: Conversation) {
+    // Conversations are mutated in place; just schedule a write.
+    this.persist();
+  }
+
+  getConversation(id: string) {
+    return this.db.conversations.find((c) => c.id === id);
+  }
+
+  listConversations(): Conversation[] {
+    return [...this.db.conversations].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  }
+
+  // ---------- follow-ups ----------
+  addFollowUp(f: Omit<FollowUp, 'id' | 'done' | 'createdAt'>): FollowUp {
+    const item: FollowUp = { ...f, id: shortId(), done: false, createdAt: nowIso() };
+    this.db.followUps.push(item);
+    this.persist();
+    return item;
+  }
+
+  listFollowUps(): FollowUp[] {
+    return [...this.db.followUps].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  setFollowUpDone(id: string, done: boolean) {
+    const f = this.db.followUps.find((x) => x.id === id);
+    if (f) {
+      f.done = done;
+      this.persist();
+    }
+    return f;
+  }
+}
+
+function shortId() {
+  return 'VD' + randomUUID().replace(/-/g, '').slice(0, 6).toUpperCase();
+}

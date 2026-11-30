@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>VaniDesk — AI front desk</title>
+<link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="logo">V</span>
+    <div>
+      <h1>VaniDesk</h1>
+      <p id="bizName">Multilingual AI front desk</p>
+    </div>
+  </div>
+  <div id="status" class="status"></div>
+</header>
+
+<nav>
+  <button data-tab="talk" class="active">Talk</button>
+  <button data-tab="bookings">Bookings</button>
+  <button data-tab="conversations">Conversations</button>
+  <button data-tab="followups">Follow-ups <span id="fuCount" class="pill hidden"></span></button>
+  <button data-tab="economics">Economics</button>
+  <button data-tab="setup">Setup</button>
+</nav>
+
+<main>
+  <!-- TALK -->
+  <section id="tab-talk" class="tab active">
+    <div class="talk">
+      <div class="call-card">
+        <button id="callBtn" class="call-btn" aria-label="Start call">
+          <svg viewBox="0 0 24 24" width="34" height="34"><path fill="currentColor" d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1z"/></svg>
+        </button>
+        <div id="callState" class="call-state">Tap to call the front desk</div>
+        <div id="meter" class="meter"><span></span></div>
+        <p class="hint">Speak in Telugu, Hindi, Tamil or English. Interrupt any time — the agent stops and listens. Use headphones for the best demo.</p>
+        <form id="typeForm" class="type-form">
+          <input id="typeInput" placeholder="…or type a message into the call" autocomplete="off" disabled />
+          <button disabled>Send</button>
+        </form>
+      </div>
+      <div class="transcript-card">
+        <div id="handoffBanner" class="banner hidden"></div>
+        <div id="transcript" class="transcript"><p class="empty">The live transcript appears here.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- BOOKINGS -->
+  <section id="tab-bookings" class="tab">
+    <div class="toolbar"><h2>Bookings</h2><button class="ghost" data-refresh>Refresh</button></div>
+    <div id="bookings" class="list"></div>
+  </section>
+
+  <!-- CONVERSATIONS -->
+  <section id="tab-conversations" class="tab">
+    <div class="toolbar"><h2>Conversations</h2><button class="ghost" data-refresh>Refresh</button></div>
+    <div class="split">
+      <div id="conversations" class="list"></div>
+      <div id="conversationDetail" class="detail"><p class="empty">Select a conversation.</p></div>
+    </div>
+  </section>
+
+  <!-- FOLLOW-UPS -->
+  <section id="tab-followups" class="tab">
+    <div class="toolbar"><h2>Follow-ups &amp; handoffs</h2><button class="ghost" data-refresh>Refresh</button></div>
+    <div id="followups" class="list"></div>
+  </section>
+
+  <!-- ECONOMICS -->
+  <section id="tab-economics" class="tab">
+    <div class="toolbar"><h2>AI vs receptionist</h2><button class="ghost" data-refresh>Refresh</button></div>
+    <div id="economics"></div>
+  </section>
+
+  <!-- SETUP -->
+  <section id="tab-setup" class="tab">
+    <div class="toolbar"><h2>Business setup</h2><button id="saveBiz">Save</button></div>
+    <form id="bizForm" class="biz-form"></form>
+  </section>
+</main>
+
+<div id="toast" class="toast hidden"></div>
+<script src="/app.js"></script>
+</body>
+</html>
