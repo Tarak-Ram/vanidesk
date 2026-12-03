@@ -1,6 +1,7 @@
 import { BadRequestException, Body, Controller, Get, Param, Patch, Post, Put } from '@nestjs/common';
 import { AgentService } from '../agent/agent.service';
 import { economicsReport } from '../agent/economics';
+import { toolStats } from '../agent/tool-stats';
 import { GeminiService } from '../agent/gemini.service';
 import { TwilioService } from '../channels/twilio.service';
 import { config } from '../config';
@@ -62,6 +63,12 @@ export class ApiController {
   @Get('conversations/:id')
   conversation(@Param('id') id: string) {
     return this.store.getConversation(id) ?? null;
+  }
+
+  /** Per-tool monitoring: how often each tool ran, failed, and how long it took. */
+  @Get('tool-stats')
+  toolStats() {
+    return toolStats(this.store.listConversations());
   }
 
   @Get('follow-ups')

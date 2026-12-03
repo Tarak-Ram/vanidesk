@@ -1,7 +1,10 @@
 import { FunctionDeclaration, Type } from '@google/genai';
+import { Logger } from '@nestjs/common';
 import { StoreService } from '../store/store.service';
 import { Channel, Conversation } from '../store/types';
 import { isValidDate, localNow, nowIso } from '../store/time';
+
+const log = new Logger('Tools');
 
 export const toolDeclarations: FunctionDeclaration[] = [
   {
@@ -109,6 +112,7 @@ export async function runTool(
 ): Promise<Record<string, unknown>> {
   const { store, conversation } = ctx;
   const biz = store.getBusiness();
+  const started = Date.now();
   const result = await (async (): Promise<Record<string, unknown>> => {
     switch (name) {
       case 'check_availability': {
@@ -201,7 +205,10 @@ export async function runTool(
         return { error: `Unknown tool ${name}` };
     }
   })();
-  conversation.toolCalls.push({ name, args, result, at: nowIso() });
+  // Audit line for the server log. Arguments are left out: they hold names and phone numbers.
+  const ms = Date.now() - started;
+  log.log(`tool=${name} ms=${ms} conversation=${conversation.id} ${result.error ? `error="${result.error}"` : 'ok'}`);
+  conversation.toolCalls.push({ name, args, result, at: nowIso(), ms });
   store.saveConversation(conversation);
   return result;
 }

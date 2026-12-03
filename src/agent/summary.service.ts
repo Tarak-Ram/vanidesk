@@ -47,7 +47,6 @@ export class SummaryService {
           },
           required: ['summary', 'intent', 'outcome', 'language', 'followUpNeeded'],
         },
-        thinkingConfig: { thinkingBudget: 0 },
       },
     });
     const u = res.usageMetadata;

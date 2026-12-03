@@ -80,7 +80,6 @@ export class AgentService {
         config: {
           systemInstruction,
           tools: [{ functionDeclarations: toolDeclarations }],
-          thinkingConfig: { thinkingBudget: 0 },
           maxOutputTokens: 400,
         },
       });

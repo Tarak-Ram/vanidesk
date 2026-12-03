@@ -1,0 +1,27 @@
+# Local use only. Both ports are bound to 127.0.0.1 because neither page has a login.
+services:
+  vanidesk:
+    build: .
+    env_file: .env
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./data:/app/data
+    labels:
+      - app=vanidesk
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Web log viewer: http://localhost:9999
+  dozzle:
+    image: amir20/dozzle:latest
+    ports:
+      - "127.0.0.1:9999:8080"
+    volumes:
+      # Gives Dozzle access to the Docker API. Do not expose this port.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      DOZZLE_FILTER: label=app=vanidesk

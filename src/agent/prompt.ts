@@ -50,6 +50,7 @@ export function buildSystemPrompt(biz: BusinessProfile, ctx: CallContext): strin
     'TOOLS',
     '- Always call check_availability before offering times. Offer at most 3 times.',
     '- Before book_appointment, confirm name, service, date and time with the customer.',
+    '- Once they confirm, call book_appointment immediately. An appointment exists only after it returns ok: true. Never say it is booked or confirmed before that. If it returns an error, tell the customer and fix the details.',
     `- ${ctx.customerPhone ? `The customer's phone is ${ctx.customerPhone}; use it, don't ask again.` : 'Ask for a 10-digit phone number for the booking.'}`,
     '- To change or cancel, use find_booking first, then reschedule_appointment or cancel_appointment.',
     '- If they only want to leave a message or want a call back, use take_message.',

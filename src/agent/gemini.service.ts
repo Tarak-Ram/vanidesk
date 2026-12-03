@@ -11,7 +11,8 @@ export class GeminiService {
     if (!config.gemini.apiKey) {
       this.log.warn('GEMINI_API_KEY is not set — voice and chat will fail until you add it to .env');
     }
-    this.client = new GoogleGenAI({ apiKey: config.gemini.apiKey || 'missing-key' });
+    // The Live API is only served on v1beta; the SDK's default version returns 404.
+    this.client = new GoogleGenAI({ apiKey: config.gemini.apiKey || 'missing-key', httpOptions: { apiVersion: 'v1beta' } });
   }
 
   get ready() {

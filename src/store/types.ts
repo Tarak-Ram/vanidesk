@@ -72,7 +72,7 @@ export interface Conversation {
   endedAt?: string;
   durationSec?: number;
   transcript: TranscriptLine[];
-  toolCalls: { name: string; args: unknown; result: unknown; at: string }[];
+  toolCalls: { name: string; args: unknown; result: unknown; at: string; ms?: number }[];
   handoff?: { reason: string; urgency: string; at: string; transferred: boolean };
   usage: Usage;
   costUsd?: number;
