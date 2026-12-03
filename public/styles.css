@@ -122,3 +122,8 @@ main { padding: 20px 24px; max-width: 1200px; margin: 0 auto; }
 
 /* Touch targets */
 button, input:not([type="checkbox"]), select { min-height: 44px; }
+
+/* Phones: show every tab instead of cutting the row off */
+@media (max-width: 560px) {
+  nav { flex-wrap: wrap; padding: 8px 12px; }
+}
