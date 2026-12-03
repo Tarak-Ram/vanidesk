@@ -344,7 +344,7 @@ loaders.setup = async () => {
     <fieldset><legend>Opening hours <span class="note">(e.g. 10:00-13:30, 16:30-20:30 — empty = closed)</span></legend>
       ${DAYS.map((d) => `<label>${d.toUpperCase()}<input name="hours_${d}" value="${esc(toRanges(b.hours[d]))}"/></label>`).join('')}
     </fieldset>
-    <fieldset id="svcSet"><legend>Services</legend>
+    <fieldset id="svcSet"><legend>Services <span class="note">(name, minutes, price ₹)</span></legend>
       ${b.services.map(svcRow).join('')}
       <button type="button" class="ghost small" id="addSvc">+ Add service</button>
     </fieldset>
@@ -360,9 +360,9 @@ loaders.setup = async () => {
   f.onclick = (e) => e.target.matches('[data-del]') && e.target.parentElement.remove();
 };
 const svcRow = (s) =>
-  `<div class="line-row svc"><input placeholder="Service" data-k="name" value="${esc(s.name)}"/><input type="number" placeholder="Minutes" data-k="durationMin" value="${s.durationMin ?? ''}"/><input type="number" placeholder="Price ₹" data-k="priceInr" value="${s.priceInr ?? ''}"/><button type="button" class="ghost small" data-del>✕</button></div>`;
+  `<div class="line-row svc"><input placeholder="Service" aria-label="Service name" data-k="name" value="${esc(s.name)}"/><input type="number" placeholder="Minutes" aria-label="Duration in minutes" data-k="durationMin" value="${s.durationMin ?? ''}"/><input type="number" placeholder="Price ₹" aria-label="Price in rupees" data-k="priceInr" value="${s.priceInr ?? ''}"/><button type="button" class="ghost small" aria-label="Remove" data-del>✕</button></div>`;
 const faqRow = (q) =>
-  `<div class="line-row"><input placeholder="Question" data-k="q" value="${esc(q.q)}"/><input placeholder="Answer" data-k="a" value="${esc(q.a)}"/><button type="button" class="ghost small" data-del>✕</button></div>`;
+  `<div class="line-row"><input placeholder="Question" aria-label="Question" data-k="q" value="${esc(q.q)}"/><input placeholder="Answer" aria-label="Answer" data-k="a" value="${esc(q.a)}"/><button type="button" class="ghost small" aria-label="Remove" data-del>✕</button></div>`;
 const toRanges = (r = []) => r.reduce((out, t, i) => (i % 2 ? out.slice(0, -1).concat(out.at(-1) + '-' + t) : out.concat(t)), []).join(', ');
 const fromRanges = (s) =>
   s.split(',').map((x) => x.trim()).filter(Boolean).flatMap((x) => x.split('-').map((t) => t.trim().padStart(5, '0')));
