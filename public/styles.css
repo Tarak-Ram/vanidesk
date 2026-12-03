@@ -127,3 +127,9 @@ button, input:not([type="checkbox"]), select { min-height: 44px; }
 @media (max-width: 560px) {
   nav { flex-wrap: wrap; padding: 8px 12px; }
 }
+
+/* Phones: give the cost bars the full width */
+@media (max-width: 560px) {
+  .bar { grid-template-columns: 1fr auto; row-gap: 4px; }
+  .bar .track { grid-column: 1 / -1; grid-row: 2; }
+}
