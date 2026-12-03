@@ -353,7 +353,7 @@ loaders.setup = async () => {
       <button type="button" class="ghost small" id="addFaq">+ Add FAQ</button>
     </fieldset>
     <fieldset><legend>Rules for the agent (one per line)</legend>
-      <textarea name="policies" rows="4">${esc(b.policies.join('\n'))}</textarea>
+      <textarea name="policies" rows="4" aria-label="Rules for the agent, one per line">${esc(b.policies.join('\n'))}</textarea>
     </fieldset>`;
   $('#addSvc').onclick = () => $('#addSvc').insertAdjacentHTML('beforebegin', svcRow({ name: '', durationMin: 30 }));
   $('#addFaq').onclick = () => $('#addFaq').insertAdjacentHTML('beforebegin', faqRow({ q: '', a: '' }));
