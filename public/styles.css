@@ -119,3 +119,6 @@ main { padding: 20px 24px; max-width: 1200px; margin: 0 auto; }
   .line-row.svc input:nth-of-type(3) { grid-column: 2; grid-row: 2; }
   .line-row.svc button { grid-column: 3; grid-row: 2; }
 }
+
+/* Touch targets */
+button, input:not([type="checkbox"]), select { min-height: 44px; }
