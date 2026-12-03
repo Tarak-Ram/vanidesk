@@ -133,3 +133,8 @@ button, input:not([type="checkbox"]), select { min-height: 44px; }
   .bar { grid-template-columns: 1fr auto; row-gap: 4px; }
   .bar .track { grid-column: 1 / -1; grid-row: 2; }
 }
+
+/* Phones: separate one FAQ pair from the next */
+@media (max-width: 560px) {
+  #faqSet .line-row { padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+}
