@@ -13,7 +13,7 @@
   font-family: "Inter", "Noto Sans", "Noto Sans Telugu", system-ui, -apple-system, Segoe UI, sans-serif;
 }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--ink); font-size: 15px; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-size: 16px; }
 h1, h2 { margin: 0; }
 h2 { font-size: 18px; }
 button { font: inherit; cursor: pointer; border: 0; border-radius: 10px; padding: 8px 14px; background: var(--brand); color: #fff; }
