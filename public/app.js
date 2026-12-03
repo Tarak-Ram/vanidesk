@@ -36,11 +36,11 @@ async function loadStatus() {
     STATUS = await api('/status');
     const biz = await api('/business');
     $('#bizName').textContent = biz.name;
-    const badge = (on, label) => `<span class="badge ${on ? 'on' : 'off'}">${on ? '●' : '○'} ${label}</span>`;
+    const badge = (on, label, optional) => `<span class="badge ${on ? 'on' : optional ? '' : 'off'}">${on ? '●' : '○'} ${label}</span>`;
     $('#status').innerHTML =
       badge(STATUS.gemini, 'Gemini') +
-      badge(STATUS.twilio, STATUS.phoneNumber ? 'Phone ' + STATUS.phoneNumber : 'Phone') +
-      badge(STATUS.handoffPhone, 'Staff handoff');
+      badge(STATUS.twilio, STATUS.phoneNumber ? 'Phone ' + STATUS.phoneNumber : 'Phone', true) +
+      badge(STATUS.handoffPhone, 'Staff handoff', true);
   } catch (e) {
     $('#status').innerHTML = '<span class="badge off">Server offline</span>';
   }
