@@ -7,7 +7,8 @@
 <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-<header>
+<div class="app">
+<aside class="side">
   <div class="brand">
     <span class="logo">V</span>
     <div>
@@ -15,8 +16,6 @@
       <p id="bizName">Multilingual AI front desk</p>
     </div>
   </div>
-  <div id="status" class="status"></div>
-</header>
 
 <nav>
   <button data-tab="talk" class="active">Talk</button>
@@ -27,13 +26,19 @@
   <button data-tab="setup">Setup</button>
 </nav>
 
+  <div id="status" class="status"></div>
+</aside>
+
 <main>
   <!-- TALK -->
   <section id="tab-talk" class="tab active">
+    <div class="toolbar">
+      <div><h2>Front desk</h2><p class="sub-title">Talk to the agent and watch the conversation live.</p></div>
+    </div>
     <div class="talk">
       <div class="call-card">
         <button id="callBtn" class="call-btn" aria-label="Start call">
-          <svg viewBox="0 0 24 24" width="34" height="34"><path fill="currentColor" d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1z"/></svg>
+          <svg viewBox="0 0 24 24" width="44" height="44"><path fill="currentColor" d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1z"/></svg>
         </button>
         <div id="callState" class="call-state">Tap to call the front desk</div>
         <div id="meter" class="meter"><span></span></div>
@@ -44,6 +49,7 @@
         </form>
       </div>
       <div class="transcript-card">
+        <h3 class="card-title">Live transcript</h3>
         <div id="handoffBanner" class="banner hidden"></div>
         <div id="transcript" class="transcript"><p class="empty">The live transcript appears here.</p></div>
       </div>
@@ -83,6 +89,7 @@
     <form id="bizForm" class="biz-form"></form>
   </section>
 </main>
+</div>
 
 <div id="toast" class="toast hidden"></div>
 <script src="/app.js"></script>

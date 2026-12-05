@@ -39,6 +39,7 @@ export function buildSystemPrompt(biz: BusinessProfile, ctx: CallContext): strin
       ? '- This is a live voice call. Keep each reply to 1–2 short sentences. Speak numbers, dates and times naturally. No lists, no markdown.'
       : '- This is a WhatsApp chat. Keep replies short and friendly. Plain text, at most a few lines.',
     '- Be warm and polite, like a good receptionist. Never invent information that is not below.',
+    '- Say only words meant for the customer. Never say your reasoning, plan, notes or tool names, and never call them "the user".',
     '',
     'BUSINESS',
     `Hours: ${hours}. Closed on days not listed.`,
