@@ -1,26 +1,93 @@
 # VaniDesk
 
-**A multilingual AI front desk for small businesses.** VaniDesk answers calls and makes calls in the caller's own language (Telugu, Hindi, Tamil, English and more), and it also works on WhatsApp. It books, reschedules and cancels appointments, answers FAQs, takes messages, and hands off to a human when needed. Every conversation gets a summary and a cost estimate on the owner's dashboard.
+**A multilingual AI front desk for small businesses.** VaniDesk answers calls in the caller's own language (Telugu, Hindi, Tamil, English), can place reminder calls, and also works on WhatsApp. It books, reschedules and cancels appointments, answers FAQs, takes messages, and hands off to a human when needed. Every finished conversation gets a summary and a cost estimate on the owner's dashboard.
 
-Built on **Gemini Live API** (real-time voice) + **Gemini Flash** (WhatsApp and summaries). Made for the *Build with Google Gemini* hackathon, in the Customer & Frontline Voice Agents track.
+Built on the **Gemini Live API** (real-time voice) and **Gemini 3.5 Flash-Lite** (WhatsApp and summaries). Made for the *Build with Google Gemini* hackathon, Customer & Frontline Voice Agents track.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph callers["Customers"]
+    browser["Browser mic"]
+    phone["Phone"]
+    whatsapp["WhatsApp"]
+  end
+  twilio["Twilio"]
+  subgraph app["VaniDesk server (NestJS, for Cloud Run)"]
+    voice["Voice session<br/>barge-in, transcripts, token usage"]
+    chat["Chat agent loop"]
+    tools["Tools: availability, book, find, reschedule,<br/>cancel, message, handoff, end call"]
+    summary["Summary and cost"]
+    store[("JSON store")]
+    dash["Owner dashboard and API"]
+  end
+  subgraph gemini["Gemini (AI Studio key or Vertex AI)"]
+    live["Gemini Live"]
+    flash["Gemini 3.5 Flash-Lite"]
+  end
+  staff["Staff phone"]
+
+  browser <-->|"PCM 16k in, 24k out"| voice
+  phone <--> twilio
+  whatsapp <--> twilio
+  twilio <-->|"media stream, μ-law 8k"| voice
+  twilio -->|"webhook"| chat
+  voice <--> live
+  chat <--> flash
+  voice --> tools
+  chat --> tools
+  tools --> store
+  voice --> summary
+  chat --> summary
+  summary <--> flash
+  summary --> store
+  dash <--> store
+  tools -.->|"handoff"| twilio
+  twilio -.-> staff
+```
 
 ## What works
 
-| Channel | How | Notes |
+| Channel | How | Tested so far |
 |---|---|---|
-| 🖥️ Browser voice | Dashboard → **Talk** tab | Mic → WebSocket → Gemini Live. Best for the demo. |
-| 📞 Phone (in + out) | Twilio Media Streams → `/ws/twilio` | μ-law 8 kHz ↔ PCM 16/24 kHz. Outbound reminder calls from the Bookings tab. |
-| 💬 WhatsApp | Twilio WhatsApp → `/twilio/whatsapp` | Text model with the same tools; no audio tokens, so it's very cheap. |
+| 🖥️ Browser voice | Dashboard → **Talk** tab | Scripted live calls against Gemini: booking, reschedule, cancel, message, emergency handoff, barge-in. Tamil, Hindi and Telugu switching with typed input. |
+| 📞 Phone (in + out) | Twilio Media Streams → `/ws/twilio` | Audio bridge and barge-in with a simulated Twilio stream. **Not yet with a real Twilio number.** |
+| 💬 WhatsApp | Twilio webhook → `/twilio/whatsapp` | Webhook called locally. **Not yet with a real Twilio number.** |
 
 **Agent tools:** `check_availability`, `book_appointment`, `find_booking`, `reschedule_appointment`, `cancel_appointment`, `take_message`, `transfer_to_human`, `end_call`.
 
 **Owner dashboard:** live transcript, bookings, conversations with AI summaries, follow-ups and handoffs, unit economics, and business setup (hours, services, FAQs, rules). No code needed to change any of it.
 
-## Answers to the judges' feedback
+## Unit economics
 
-1. **Unit economics: AI cost vs a human receptionist.** The **Economics** tab measures real token usage from Gemini's `usageMetadata` for every call and adds telephony cost per minute. It then compares the monthly total with a receptionist's salary. Before 3 real calls exist, it uses a planning model (25 audio tokens per second, context re-reads included). Default planning numbers: about **₹1.3 per minute** including telephony. That is about ₹4,900 a month for 1,500 calls of 2.5 minutes each, against ₹18,000 for a receptionist, a **~73% saving**. The AI also works 24/7 and in every language at once. All rates are in `.env`.
-2. **Noisy-line barge-in.** Gemini Live voice activity detection is tuned for phone lines (`VAD_*` in `.env`). Low start sensitivity ignores background noise, and the prefix padding and silence window are tuned too. When the caller talks over the agent, Gemini sends `interrupted`. We then drop queued audio at once: Twilio gets a `clear` event, and the browser stops all scheduled audio buffers. The agent stops mid-sentence and listens.
-3. **Edge-case handoffs during a call.** The agent calls `transfer_to_human` in these cases: the caller asks for a person, the caller is angry, it's an emergency (severe pain, bleeding, accident → urgency `high`), it's a billing or complaint issue, or the agent failed to understand twice. On a phone call, the live call is moved to `HANDOFF_PHONE` with `<Dial>`. If staff don't answer, the caller hears a polite fallback. With no staff line, the agent promises a call back. Every handoff creates a **follow-up** on the dashboard.
+The **Economics** tab prices every conversation from Gemini's token usage (`usageMetadata`) and adds telephony per minute.
+
+**Rates used** (per million tokens): Live audio $3.00 in and $12.00 out, Live text $0.75 in and $4.50 out, Flash-Lite $0.30 in and $2.50 out. USD at ₹85. Telephony at $0.005 a minute is our assumption; check your provider.
+
+**Measured:** four browser test calls (4.8 minutes in total) cost ₹4.07 a minute for AI, or **₹4.49 a minute with telephony**. Token usage counts the conversation context again on every turn, so longer calls cost more per minute: one 89-second scripted call came to about ₹5.7 a minute. This is a small sample.
+
+At ₹4.49 a minute, for 1,500 calls a month:
+
+| | 2.5-minute calls (planning case) | 1.2-minute calls (test average) |
+|---|---|---|
+| AI per call | ₹11.2 | ₹5.4 |
+| Receptionist per call | ₹12 | ₹12 |
+| AI per month | ₹16,853 | about ₹8,090 |
+| Receptionist per month | ₹18,000 | ₹18,000 |
+| Saving | 6% | 55% |
+
+**What this means:** for long calls, the AI costs about the same as one daytime receptionist. The gain is coverage: it answers at night, takes several calls at once, and speaks four languages. Covering 24 hours with people needs about three shifts (assumed ₹54,000 a month at the same salary), against which the AI is about 69% cheaper even at 2.5-minute calls.
+
+A WhatsApp chat uses no audio tokens: a four-message test chat cost about ₹0.30.
+
+All rates and salary figures can be changed in `.env`.
+
+## How it handles the hard parts
+
+- **Barge-in.** Gemini voice activity detection is tuned for noisy lines (`VAD_*` in `.env`). When the caller talks over the agent, Gemini sends `interrupted`. Twilio then gets a `clear` event, and the browser stops all scheduled audio.
+- **Handoffs.** The agent calls `transfer_to_human` when the caller asks for a person, is angry, has an emergency (urgency `high`), has a billing or complaint issue, or was not understood twice. Every handoff creates a follow-up. On a phone call with `HANDOFF_PHONE` set, the call is moved to staff with `<Dial>`.
+- **No double booking.** The agent can only book times the server reports as free, and the server checks the time, date, service, name and phone again before saving.
 
 ## Run it locally
 
@@ -28,51 +95,78 @@ Built on **Gemini Live API** (real-time voice) + **Gemini Flash** (WhatsApp and 
 cp .env.example .env        # add GEMINI_API_KEY
 npm install
 npm run dev                 # http://localhost:8080
-npm test                    # unit tests (audio codec, slots, tools, economics)
+npm test
 ```
 
-Open http://localhost:8080 → **Talk** → tap the call button. Use headphones so the agent doesn't hear itself.
+Open http://localhost:8080 → **Talk** → tap the call button. Use headphones so the agent does not hear itself.
 
 ### Get a Gemini API key
-1. Go to https://aistudio.google.com/apikey and create a key in the Google Cloud project where you redeemed the hackathon credits.
+1. Go to https://aistudio.google.com/apikey and create a key in your Google Cloud project.
 2. Put it in `.env` as `GEMINI_API_KEY`. Never commit `.env`.
-3. If `gemini-3.1-flash-live-preview` isn't available on your key, set `GEMINI_LIVE_MODEL=gemini-2.5-flash-native-audio-preview-12-2025`.
+3. If `gemini-3.1-flash-live-preview` is not available on your key, set `GEMINI_LIVE_MODEL=gemini-2.5-flash-native-audio-preview-12-2025`.
+
+### Or use Vertex AI
+Set `GOOGLE_GENAI_USE_VERTEXAI=true` and `GOOGLE_CLOUD_PROJECT`. No API key is needed; credentials come from Google Cloud. The Live model defaults to `gemini-3.8-live` in `asia-south1`. This mode has not yet been tested against a live Google Cloud project.
 
 ## Phone + WhatsApp (Twilio)
 
-Twilio needs a public HTTPS URL. Use **ngrok** for local testing, or deploy to Cloud Run (below).
+Twilio needs a public HTTPS URL. Use **ngrok** locally, or Cloud Run (below).
 
 ```bash
 ngrok http 8080            # copy the https URL into PUBLIC_URL in .env, restart
 ```
 
-1. Create a Twilio account and buy or claim a voice number. On a trial account you can only call numbers you have verified.
+1. Create a Twilio account and get a voice number. A trial account can only call verified numbers.
 2. Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER` and `HANDOFF_PHONE` in `.env`.
-3. Number → Voice → **A call comes in** → Webhook `POST {PUBLIC_URL}/twilio/voice`.
-4. WhatsApp sandbox (Messaging → Try it out → WhatsApp) → **When a message comes in** → `POST {PUBLIC_URL}/twilio/whatsapp`.
-5. Set `TWILIO_VALIDATE_SIGNATURE=true` once it works.
+3. Number → Voice → **A call comes in** → `POST {PUBLIC_URL}/twilio/voice`.
+4. WhatsApp sandbox → **When a message comes in** → `POST {PUBLIC_URL}/twilio/whatsapp`.
 
-**Exotel** is cheaper for Indian numbers. It has a similar voice-streaming API and is the next adapter to add. The bridge in `src/channels/twilio-media.ts` is the only part that changes.
+Twilio signature checking is on by default. Set `TWILIO_VALIDATE_SIGNATURE=false` only for local tests without Twilio.
+
+**Exotel** is cheaper for Indian numbers and has a similar voice-streaming API. It is the next adapter to add.
 
 ## Deploy to Google Cloud Run
 
+Replace the capitalised values:
+
 ```bash
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com aiplatform.googleapis.com
+
+gcloud projects add-iam-policy-binding PROJECT_ID \
+  --member="serviceAccount:PROJECT_NUMBER-compute@developer.gserviceaccount.com" \
+  --role="roles/aiplatform.user"
+
 gcloud run deploy vanidesk --source . --region asia-south1 --allow-unauthenticated \
-  --timeout 3600 --session-affinity --min-instances 1 \
-  --set-env-vars GEMINI_API_KEY=...,PUBLIC_URL=https://<your-service-url>
+  --timeout 3600 --session-affinity --min-instances 1 --max-instances 1 --no-cpu-throttling \
+  --set-env-vars GOOGLE_GENAI_USE_VERTEXAI=true,GOOGLE_CLOUD_PROJECT=PROJECT_ID,DEMO_PIN=LONG_PIN
+
+gcloud run services update vanidesk --region asia-south1 \
+  --update-env-vars PUBLIC_URL=https://YOUR_SERVICE_URL
 ```
-Cloud Run supports WebSockets. The `--timeout` setting allows long calls. Then point the Twilio webhooks at the Cloud Run URL. Note: the prototype keeps data in a JSON file, which resets on redeploy. Move it to PostgreSQL or Firestore for production.
+
+- To use an AI Studio key instead of Vertex AI, pass `GEMINI_API_KEY=...,DEMO_PIN=...` as the environment variables.
+- `--max-instances 1`: data and chat history live in one instance.
+- `--no-cpu-throttling`: call summaries run after the call has ended.
+- `--timeout 3600`: allows long WebSocket calls.
+
+The prototype keeps data in a JSON file, which resets on every redeploy. Firestore or PostgreSQL is the production step.
+
+## Security
+
+- Changing anything through the dashboard API needs the owner PIN (`DEMO_PIN`). With no PIN set, a production server refuses all changes.
+- Phone fields in API responses are masked.
+- **Prototype limits:** names and transcripts are readable without a PIN, and the voice WebSockets are open. Use invented data only.
 
 ## How it's built
 
 ```
 src/
   agent/
-    live-session.ts   Gemini Live session: audio in/out, barge-in, transcripts, tool calls, usage
+    live-session.ts   Gemini Live session: audio, barge-in, transcripts, tool calls, usage
     agent.service.ts  Starts voice sessions; WhatsApp chat loop with function calling
-    tools.ts          Tool declarations + execution (booking engine, handoff, messages)
-    prompt.ts         Short, stable system prompt (keeps token cost low)
-    summary.service.ts  Post-call summary with Gemini Flash (JSON schema output)
+    tools.ts          Tool declarations and execution (booking, handoff, messages)
+    prompt.ts         System prompt
+    summary.service.ts  Post-call summary (JSON schema output)
     economics.ts      Cost per call and AI-vs-receptionist report
   audio/codec.ts      μ-law ↔ PCM16, resampling 8k/16k/24k
   channels/           Browser WebSocket, Twilio media stream, Twilio webhooks
@@ -81,19 +175,14 @@ src/
 public/               Dashboard (plain HTML/JS, no build step)
 ```
 
-**How it stays cheap:**
-- The system prompt is short and stable.
-- WhatsApp uses the text model, not audio.
-- Summaries use Flash with no thinking budget.
-- Chat history is capped at 20 turns.
-- Older call context is compressed with a sliding window.
+**Keeping cost down:** WhatsApp uses the text model, not audio. Chat history is capped at 20 messages. Long calls use sliding-window context compression.
 
 ## Demo video script (1–2 minutes)
 
-1. **Show the dashboard (5s):** the clinic's setup, hours and FAQs.
-2. **Telugu booking call (30s):** "Naaku repu teeth cleaning appointment kavali". The agent checks free slots and books. Show the booking appearing in the Bookings tab.
-3. **Barge-in (10s):** while the agent is listing times, interrupt with "Saayantram 5 ki". The agent stops at once and adapts.
+1. **Dashboard (5s):** the clinic's setup, hours and FAQs.
+2. **Telugu booking call (30s):** "Naaku repu teeth cleaning appointment kavali". The agent checks free slots and books. Show it in the Bookings tab.
+3. **Barge-in (10s):** while the agent lists times, interrupt with "Saayantram 5 ki".
 4. **Hindi FAQ (10s):** "Kya aap insurance lete ho?"
-5. **Emergency handoff (15s):** "Bahut dard ho raha hai, blood aa raha hai". The agent marks it urgent and transfers. Show the follow-up appearing.
-6. **WhatsApp (10s):** reschedule the same booking by chat.
-7. **Economics tab (15s):** ₹/min, cost per call, and AI vs receptionist.
+5. **Emergency handoff (15s):** "Bahut dard ho raha hai, blood aa raha hai". The agent marks it urgent. Show the follow-up.
+6. **WhatsApp or typed chat (10s):** reschedule the booking.
+7. **Economics tab (15s):** cost per minute and the comparison.
