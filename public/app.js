@@ -3,7 +3,15 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const api = async (path, opts = {}) => {
-  const res = await fetch('/api' + path, { headers: { 'Content-Type': 'application/json' }, ...opts });
+  const headers = { 'Content-Type': 'application/json', 'X-Demo-Pin': localStorage.getItem('pin') || '' };
+  const res = await fetch('/api' + path, { headers, ...opts });
+  if (res.status === 401) {
+    const pin = window.prompt('Owner PIN');
+    if (pin) {
+      localStorage.setItem('pin', pin.trim());
+      return api(path, opts);
+    }
+  }
   const body = await res.json().catch(() => null);
   if (!res.ok) throw new Error(body?.message || res.statusText);
   return body;
@@ -338,7 +346,7 @@ loaders.setup = async () => {
       <label>Greeting<input name="greeting" value="${esc(b.greeting)}"/></label>
       <div class="grid2">
         <label>Languages (comma separated)<input name="languages" value="${esc(b.languages.join(', '))}"/></label>
-        <label>Slot length (minutes)<input name="slotMinutes" type="number" min="5" value="${b.slotMinutes}"/></label>
+        <label>Slot length (minutes)<input name="slotMinutes" type="number" min="5" value="${esc(b.slotMinutes)}"/></label>
       </div>
     </fieldset>
     <fieldset><legend>Opening hours <span class="note">(e.g. 10:00-13:30, 16:30-20:30 — empty = closed)</span></legend>
@@ -360,7 +368,7 @@ loaders.setup = async () => {
   f.onclick = (e) => e.target.matches('[data-del]') && e.target.parentElement.remove();
 };
 const svcRow = (s) =>
-  `<div class="line-row svc"><input placeholder="Service" aria-label="Service name" data-k="name" value="${esc(s.name)}"/><input type="number" placeholder="Minutes" aria-label="Duration in minutes" data-k="durationMin" value="${s.durationMin ?? ''}"/><input type="number" placeholder="Price ₹" aria-label="Price in rupees" data-k="priceInr" value="${s.priceInr ?? ''}"/><button type="button" class="ghost small" aria-label="Remove" data-del>✕</button></div>`;
+  `<div class="line-row svc"><input placeholder="Service" aria-label="Service name" data-k="name" value="${esc(s.name)}"/><input type="number" placeholder="Minutes" aria-label="Duration in minutes" data-k="durationMin" value="${esc(s.durationMin)}"/><input type="number" placeholder="Price ₹" aria-label="Price in rupees" data-k="priceInr" value="${esc(s.priceInr)}"/><button type="button" class="ghost small" aria-label="Remove" data-del>✕</button></div>`;
 const faqRow = (q) =>
   `<div class="line-row"><input placeholder="Question" aria-label="Question" data-k="q" value="${esc(q.q)}"/><input placeholder="Answer" aria-label="Answer" data-k="a" value="${esc(q.a)}"/><button type="button" class="ghost small" aria-label="Remove" data-del>✕</button></div>`;
 const toRanges = (r = []) => r.reduce((out, t, i) => (i % 2 ? out.slice(0, -1).concat(out.at(-1) + '-' + t) : out.concat(t)), []).join(', ');

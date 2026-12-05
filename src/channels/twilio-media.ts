@@ -28,8 +28,9 @@ export function handleTwilioSocket(ws: WebSocket, agent: AgentService, twilio: T
     } catch {
       return;
     }
-    switch (msg.event) {
+    switch (msg?.event) {
       case 'start': {
+        if (!msg.start) break;
         streamSid = msg.start.streamSid;
         callSid = msg.start.callSid;
         const p = msg.start.customParameters ?? {};
@@ -68,7 +69,8 @@ export function handleTwilioSocket(ws: WebSocket, agent: AgentService, twilio: T
         break;
       }
       case 'media': {
-        if (msg.media?.track && msg.media.track !== 'inbound') break;
+        if (typeof msg.media?.payload !== 'string') break;
+        if (msg.media.track && msg.media.track !== 'inbound') break;
         const pcm = twilioToGemini(msg.media.payload);
         if (session) session.sendAudio(pcm);
         else if (early.length < 100) early.push(pcm); // ~2s buffered while Gemini connects

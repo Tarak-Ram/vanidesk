@@ -1,4 +1,18 @@
-import { BadRequestException, Body, Controller, Get, Param, Patch, Post, Put } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  CanActivate,
+  Controller,
+  ExecutionContext,
+  Get,
+  Injectable,
+  Param,
+  Patch,
+  Post,
+  Put,
+  UnauthorizedException,
+  UseGuards,
+} from '@nestjs/common';
 import { AgentService } from '../agent/agent.service';
 import { economicsReport } from '../agent/economics';
 import { toolStats } from '../agent/tool-stats';
@@ -8,8 +22,35 @@ import { config } from '../config';
 import { StoreService } from '../store/store.service';
 import { BusinessProfile } from '../store/types';
 
+/** Reads stay open for the demo; every write needs the owner PIN. */
+@Injectable()
+class WritePinGuard implements CanActivate {
+  canActivate(ctx: ExecutionContext) {
+    const req = ctx.switchToHttp().getRequest();
+    if (req.method === 'GET') return true;
+    const ok = config.demoPin ? req.headers['x-demo-pin'] === config.demoPin : process.env.NODE_ENV !== 'production';
+    if (!ok) throw new UnauthorizedException('Owner PIN needed');
+    return true;
+  }
+}
+
+const PHONE = /\+\d{10,15}|(?<![\w-])[6-9]\d{4}[ -]?\d{5}(?![\w-])/g;
+
+/** Hides all but the last 4 digits of any phone number in a response. */
+function mask<T>(data: T): T {
+  const hide = (s: string) => '••••••' + s.slice(-4);
+  return JSON.parse(
+    JSON.stringify(data ?? null, (k, v) => {
+      // Phone fields are masked whatever their format; free text by pattern.
+      if ((k === 'phone' || k === 'customerPhone') && v) return hide(String(v));
+      return typeof v === 'string' ? v.replace(PHONE, hide) : v;
+    }),
+  );
+}
+
 /** JSON API for the owner dashboard. */
 @Controller('api')
+@UseGuards(WritePinGuard)
 export class ApiController {
   constructor(
     private readonly store: StoreService,
@@ -48,21 +89,23 @@ export class ApiController {
 
   @Get('bookings')
   bookings() {
-    return this.store.listBookings();
+    return mask(this.store.listBookings());
   }
 
   @Get('conversations')
   conversations() {
-    return this.store.listConversations().map(({ transcript, toolCalls, ...c }) => ({
-      ...c,
-      turns: transcript.filter((t) => t.role !== 'system').length,
-      lastLine: transcript.filter((t) => t.role !== 'system').at(-1)?.text,
-    }));
+    return mask(
+      this.store.listConversations().map(({ transcript, toolCalls, ...c }) => ({
+        ...c,
+        turns: transcript.filter((t) => t.role !== 'system').length,
+        lastLine: transcript.filter((t) => t.role !== 'system').at(-1)?.text,
+      })),
+    );
   }
 
   @Get('conversations/:id')
   conversation(@Param('id') id: string) {
-    return this.store.getConversation(id) ?? null;
+    return mask(this.store.getConversation(id) ?? null);
   }
 
   /** Per-tool monitoring: how often each tool ran, failed, and how long it took. */
@@ -73,12 +116,12 @@ export class ApiController {
 
   @Get('follow-ups')
   followUps() {
-    return this.store.listFollowUps();
+    return mask(this.store.listFollowUps());
   }
 
   @Patch('follow-ups/:id')
   setFollowUp(@Param('id') id: string, @Body() body: { done: boolean }) {
-    return this.store.setFollowUpDone(id, Boolean(body?.done));
+    return mask(this.store.setFollowUpDone(id, Boolean(body?.done)));
   }
 
   @Get('economics')

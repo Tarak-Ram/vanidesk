@@ -52,6 +52,7 @@ export function handleBrowserSocket(ws: WebSocket, agent: AgentService) {
     } catch {
       return;
     }
+    if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'start') await start();
     else if (msg.type === 'text' && typeof msg.text === 'string') session?.sendText(msg.text.slice(0, 500));
     else if (msg.type === 'stop') await session?.end();

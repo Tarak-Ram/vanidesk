@@ -30,7 +30,7 @@ async function bootstrap() {
 
   const server = app.getHttpServer();
   server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    const path = new URL(req.url ?? '/', 'http://x').pathname;
+    const path = (req.url ?? '/').split('?')[0]; // new URL() can throw on junk input
     const wss = path === '/ws/browser' ? browserWss : path === '/ws/twilio' ? twilioWss : undefined;
     if (!wss) return socket.destroy();
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));

@@ -30,8 +30,12 @@ export const config = {
     accountSid: process.env.TWILIO_ACCOUNT_SID || '',
     authToken: process.env.TWILIO_AUTH_TOKEN || '',
     phoneNumber: process.env.TWILIO_PHONE_NUMBER || '',
-    validateSignature: process.env.TWILIO_VALIDATE_SIGNATURE === 'true',
+    // On unless explicitly switched off for local testing.
+    validateSignature: process.env.TWILIO_VALIDATE_SIGNATURE !== 'false',
   },
+
+  /** Required for dashboard writes (header X-Demo-Pin). Production refuses writes without it. */
+  demoPin: process.env.DEMO_PIN || '',
 
   /** Owner / staff phone for human handoff (E.164, e.g. +9198xxxxxxx). */
   handoffPhone: process.env.HANDOFF_PHONE || '',
