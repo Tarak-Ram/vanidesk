@@ -46,7 +46,7 @@ async function loadStatus() {
     $('#bizName').textContent = biz.name;
     const badge = (on, label, optional) => `<span class="badge ${on ? 'on' : optional ? '' : 'off'}">${on ? '●' : '○'} ${label}</span>`;
     $('#status').innerHTML =
-      badge(STATUS.gemini, 'Gemini') +
+      badge(STATUS.gemini, STATUS.vertex ? 'Gemini on Vertex AI' : 'Gemini') +
       badge(STATUS.twilio, STATUS.phoneNumber ? 'Phone ' + STATUS.phoneNumber : 'Phone', true) +
       badge(STATUS.handoffPhone, 'Staff handoff', true);
   } catch (e) {

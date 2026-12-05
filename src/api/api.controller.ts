@@ -63,6 +63,7 @@ export class ApiController {
   status() {
     return {
       gemini: this.gemini.ready,
+      vertex: config.gemini.vertex,
       liveModel: config.gemini.liveModel,
       textModel: config.gemini.textModel,
       twilio: this.twilio.configured,

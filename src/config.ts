@@ -5,6 +5,9 @@ function num(name: string, fallback: number): number {
   return v === undefined || v === '' ? fallback : Number(v);
 }
 
+// Vertex AI (Gemini Enterprise) is opt-in; without it the app uses an AI Studio API key.
+const vertex = process.env.GOOGLE_GENAI_USE_VERTEXAI === 'true';
+
 export const config = {
   port: num('PORT', 8080),
   /** Public base URL, e.g. https://vanidesk-xyz.a.run.app or your ngrok URL. Needed for Twilio. */
@@ -14,10 +17,16 @@ export const config = {
 
   gemini: {
     apiKey: process.env.GEMINI_API_KEY || '',
+    vertex,
+    project: process.env.GOOGLE_CLOUD_PROJECT || '',
+    /** Live API region. */
+    location: process.env.GOOGLE_CLOUD_LOCATION || 'asia-south1',
+    /** Region for the text model (WhatsApp, summaries). */
+    textLocation: process.env.GOOGLE_CLOUD_TEXT_LOCATION || 'global',
     /** Real-time voice model (Gemini Live API). */
-    liveModel: process.env.GEMINI_LIVE_MODEL || 'gemini-3.1-flash-live-preview',
+    liveModel: process.env.GEMINI_LIVE_MODEL || (vertex ? 'gemini-3.8-live' : 'gemini-3.1-flash-live-preview'),
     /** Cheap text model for WhatsApp replies and call summaries. */
-    textModel: process.env.GEMINI_TEXT_MODEL || 'gemini-2.5-flash',
+    textModel: process.env.GEMINI_TEXT_MODEL || 'gemini-3.5-flash-lite',
     voiceName: process.env.GEMINI_VOICE || 'Kore',
     /** Voice activity detection tuning — helps barge-in on noisy phone lines. */
     vadSilenceMs: num('VAD_SILENCE_MS', 600),

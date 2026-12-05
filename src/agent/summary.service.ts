@@ -31,7 +31,7 @@ export class SummaryService {
     if (!lines.length) return undefined;
     const text = lines.map((l) => `${l.role}: ${l.text}`).join('\n');
     const tools = c.toolCalls.map((t) => `${t.name} → ${JSON.stringify(t.result)}`).join('\n');
-    const res = await this.gemini.client.models.generateContent({
+    const res = await this.gemini.textClient.models.generateContent({
       model: config.gemini.textModel,
       contents: `Summarise this front-desk conversation for the business owner, in English.\n\nTRANSCRIPT:\n${text}\n\nACTIONS:\n${tools || 'none'}`,
       config: {

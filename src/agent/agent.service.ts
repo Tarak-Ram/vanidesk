@@ -74,7 +74,7 @@ export class AgentService {
     let reply = '';
 
     for (let step = 0; step < 5; step++) {
-      const res = await this.gemini.client.models.generateContent({
+      const res = await this.gemini.textClient.models.generateContent({
         model: config.gemini.textModel,
         contents: thread.history,
         config: {
