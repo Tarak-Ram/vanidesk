@@ -105,12 +105,19 @@ async function startCall() {
 }
 
 function stopCall() {
-  call.ws?.send(JSON.stringify({ type: 'stop' }));
-  setTimeout(() => call.ws?.close(), 300);
+  if (call.ws?.readyState === WebSocket.OPEN) call.ws.send(JSON.stringify({ type: 'stop' }));
+  setState('Call ended — summary is in Conversations');
   cleanup();
+  setTimeout(loadStatus, 3000);
 }
 
 function cleanup() {
+  const ws = call.ws;
+  if (ws) {
+    // Detach first: a finished call must not touch the next one.
+    ws.onopen = ws.onmessage = ws.onclose = null;
+    ws.close();
+  }
   stopPlayback();
   call.stream?.getTracks().forEach((t) => t.stop());
   call.ctx?.close().catch(() => {});
@@ -118,7 +125,7 @@ function cleanup() {
   $('#callBtn').classList.remove('live');
   $('#meter span').style.width = '0';
   $('#typeInput').disabled = $('#typeForm button').disabled = true;
-  if (!$('#callState').textContent.startsWith('Call ended')) setState('Tap to call the front desk');
+  if (!/^(Call ended|Error)/.test($('#callState').textContent)) setState('Tap to call the front desk');
 }
 
 function onEvent(e) {
@@ -320,12 +327,12 @@ loaders.economics = async () => {
         <div class="bar"><span>Receptionist</span><div class="track"><div class="fill" style="width:${(m.receptionistCostInr / max) * 100}%;background:#b9b4a6"></div></div><b>${inr(m.receptionistCostInr)}</b></div>
         <div class="bar"><span>VaniDesk AI</span><div class="track"><div class="fill" style="width:${(m.aiCostInr / max) * 100}%;background:var(--brand)"></div></div><b>${inr(m.aiCostInr)}</b></div>
       </div>
-      <p class="note">Based on: ${esc(e.assumptions.source)}. AI cost ≈ ${inr(e.assumptions.modelCostPerMinInr)}/min including telephony. ${esc(e.assumptions.note)} AI also answers 24/7 in every language at once.</p>
+      <p class="note">Based on: ${esc(e.assumptions.source)}. AI cost ≈ ${inr(e.assumptions.costPerMinInr)}/min including telephony. ${esc(e.assumptions.note)} AI also answers 24/7 in every language at once.</p>
     </div>
     <div class="card" style="margin-top:12px">
       <h2>Measured so far</h2>
       <dl class="kv">
-        <dt>Voice calls</dt><dd>${e.measured.voiceCalls} · avg ${e.measured.avgVoiceCallMin} min · ${inr(e.measured.avgCostPerVoiceCallInr)} per call · ${inr(e.measured.avgCostPerVoiceMinInr)}/min</dd>
+        <dt>Voice calls</dt><dd>${e.measured.voiceCalls} · avg ${e.measured.avgVoiceCallMin} min · ${inr(e.measured.avgCostPerVoiceCallInr)} per call · ${inr(e.measured.avgCostPerVoiceMinInr)}/min (with telephony)</dd>
         <dt>WhatsApp chats</dt><dd>${e.measured.chats} · ${inr(e.measured.avgCostPerChatInr)} per chat</dd>
       </dl>
     </div>`;

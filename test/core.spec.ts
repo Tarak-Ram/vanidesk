@@ -1,5 +1,8 @@
-import { describe, it, expect, beforeAll } from 'vitest';
-process.env.DATA_FILE = '/tmp/vanidesk-test-db.json';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
+// Hoisted so it runs before config is imported; otherwise tests write to data/db.json.
+vi.hoisted(() => {
+  process.env.DATA_FILE = 'dist/test-db.json';
+});
 
 import { rmSync } from 'fs';
 import { geminiToTwilio, mulawToPcm16, pcm16ToMulaw, resample, twilioToGemini } from '../src/audio/codec';
@@ -9,8 +12,9 @@ import { StoreService } from '../src/store/store.service';
 import { runTool } from '../src/agent/tools';
 import { economicsReport, estimateCostUsd } from '../src/agent/economics';
 import { buildSystemPrompt } from '../src/agent/prompt';
+import { config } from '../src/config';
 
-beforeAll(() => rmSync('/tmp/vanidesk-test-db.json', { force: true }));
+beforeAll(() => rmSync('dist/test-db.json', { force: true }));
 
 describe('audio codec', () => {
   it('μ-law round trip keeps speech-level samples close', () => {
@@ -96,6 +100,13 @@ describe('tools', () => {
     const r: any = await runTool('book_appointment', { customer_name: 'X', service: 'haircut', date, time: '10:00' }, ctx);
     expect(r.error).toMatch(/Unknown service/);
   });
+
+  it('maps spoken service names and rejects an impossible date', async () => {
+    const r: any = await runTool('book_appointment', { customer_name: 'Ravi', service: 'tooth cleaning', date, time: '11:00' }, ctx);
+    expect(r.service).toBe('Teeth cleaning');
+    const bad: any = await runTool('check_availability', { date: '2027-02-30' }, ctx);
+    expect(bad.error).toMatch(/Invalid date/);
+  });
 });
 
 describe('economics', () => {
@@ -110,6 +121,20 @@ describe('economics', () => {
     expect(usd).toBeLessThan(0.1);
     const r = economicsReport([c]);
     expect(r.monthly.aiCostInr).toBeLessThan(r.monthly.receptionistCostInr);
+  });
+
+  it('adds telephony to browser calls when projecting a phone desk', () => {
+    const store = new StoreService();
+    const calls = [1, 2, 3].map(() => {
+      const c = store.createConversation('browser', 'inbound');
+      c.durationSec = 60;
+      c.endedAt = new Date().toISOString();
+      c.costUsd = 0.05;
+      c.transcript.push({ role: 'agent', text: 'hi', at: c.endedAt });
+      return c;
+    });
+    const p = { ...config.pricing, telephonyPerMinUsd: 0.01, usdToInr: 100 };
+    expect(economicsReport(calls, p).assumptions.costPerMinInr).toBe(6);
   });
 });
 

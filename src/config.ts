@@ -50,15 +50,15 @@ export const config = {
   handoffPhone: process.env.HANDOFF_PHONE || '',
 
   /**
-   * Unit economics — USD rates. Defaults are approximate Gemini Live paid-tier
-   * prices (check https://ai.google.dev/gemini-api/docs/pricing) and India
-   * inbound telephony (~₹0.4/min). Override in .env.
+   * Unit economics — USD rates. Defaults are the published paid-tier prices for
+   * Gemini 3.1 / 3.8 Live and 3.5 Flash-Lite (https://ai.google.dev/gemini-api/docs/pricing,
+   * read Dec 2026). Telephony is an assumption (~₹0.4/min); check your provider. Override in .env.
    */
   pricing: {
-    liveInputPerMTokAudio: num('PRICE_LIVE_IN_AUDIO_PER_MTOK', 2.1),
-    liveOutputPerMTokAudio: num('PRICE_LIVE_OUT_AUDIO_PER_MTOK', 8.5),
-    liveInputPerMTokText: num('PRICE_LIVE_IN_TEXT_PER_MTOK', 0.35),
-    liveOutputPerMTokText: num('PRICE_LIVE_OUT_TEXT_PER_MTOK', 1.5),
+    liveInputPerMTokAudio: num('PRICE_LIVE_IN_AUDIO_PER_MTOK', 3),
+    liveOutputPerMTokAudio: num('PRICE_LIVE_OUT_AUDIO_PER_MTOK', 12),
+    liveInputPerMTokText: num('PRICE_LIVE_IN_TEXT_PER_MTOK', 0.75),
+    liveOutputPerMTokText: num('PRICE_LIVE_OUT_TEXT_PER_MTOK', 4.5),
     textInputPerMTok: num('PRICE_TEXT_IN_PER_MTOK', 0.3),
     textOutputPerMTok: num('PRICE_TEXT_OUT_PER_MTOK', 2.5),
     telephonyPerMinUsd: num('PRICE_TELEPHONY_PER_MIN', 0.005),

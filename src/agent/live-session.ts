@@ -33,6 +33,8 @@ export class LiveAgentSession extends EventEmitter {
   private closed = false;
   readonly conversation: Conversation;
   private pending = { customer: '', agent: '' };
+  /** When the audio sent so far will have finished playing (ms since epoch). */
+  private playsUntil = 0;
 
   constructor(
     private readonly ai: GoogleGenAI,
@@ -102,11 +104,14 @@ export class LiveAgentSession extends EventEmitter {
     const sc = m.serverContent;
     if (sc?.interrupted) {
       this.flush('agent', ' …[interrupted]');
+      this.playsUntil = 0;
       this.emit('interrupted');
     }
     for (const part of sc?.modelTurn?.parts ?? []) {
       if (part.inlineData?.data && part.inlineData.mimeType?.startsWith('audio/')) {
-        this.emit('audio', Buffer.from(part.inlineData.data, 'base64'));
+        const pcm = Buffer.from(part.inlineData.data, 'base64');
+        this.playsUntil = Math.max(Date.now(), this.playsUntil) + pcm.length / 48; // 24 kHz PCM16 = 48 bytes/ms
+        this.emit('audio', pcm);
       }
     }
     if (sc?.inputTranscription?.text) {
@@ -139,10 +144,7 @@ export class LiveAgentSession extends EventEmitter {
               this.emit('handoff', { reason, urgency });
               return (await this.effects.onHandoff?.(reason, urgency)) ?? false;
             },
-            onEndCall: () => {
-              this.effects.onEndCall?.();
-              void this.end();
-            },
+            onEndCall: () => this.hangUpAfterPlayback(Date.now() + 15_000),
           },
         });
         responses.push({ id: fc.id, name, response });
@@ -152,6 +154,18 @@ export class LiveAgentSession extends EventEmitter {
 
     if (m.usageMetadata) this.addUsage(m.usageMetadata);
     if (m.goAway) this.log.warn(`Server will close soon: ${m.goAway.timeLeft}`);
+  }
+
+  /** Lets the goodbye finish playing before hanging up. Stops waiting at `deadline`. */
+  private hangUpAfterPlayback(deadline: number) {
+    if (this.closed) return;
+    const wait = Math.min(this.playsUntil + 800, deadline) - Date.now();
+    if (wait > 0) {
+      setTimeout(() => this.hangUpAfterPlayback(deadline), wait);
+      return;
+    }
+    this.effects.onEndCall?.();
+    void this.end();
   }
 
   private addUsage(u: NonNullable<LiveServerMessage['usageMetadata']>) {

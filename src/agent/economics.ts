@@ -42,9 +42,8 @@ export interface EconomicsReport {
 
 /**
  * Compares the AI front desk to a human receptionist.
- * Uses real measured usage when calls exist; otherwise falls back to a model:
- * audio ≈ 25 tokens/sec, the caller speaks ~50% and the agent ~40% of the call,
- * and each turn re-reads context (×3 multiplier on input as a safe overestimate).
+ * Uses real measured usage once 3 calls exist; otherwise a planning model built
+ * from token use measured on test calls. Both include telephony.
  */
 export function economicsReport(conversations: Conversation[], p = config.pricing): EconomicsReport {
   const spoke = (c: Conversation) => c.transcript.some((l) => l.role !== 'system');
@@ -54,7 +53,8 @@ export function economicsReport(conversations: Conversation[], p = config.pricin
   const avg = (xs: number[]) => (xs.length ? sum(xs) / xs.length : 0);
 
   const voiceMin = voice.map((c) => Math.max((c.durationSec ?? 0) / 60, 0.25));
-  const voiceCost = voice.map((c) => c.costUsd ?? 0);
+  // The plan is a phone desk, so calls without a phone line (browser) get the telephony rate added.
+  const voiceCost = voice.map((c, i) => (c.costUsd ?? 0) + (c.channel === 'phone' ? 0 : voiceMin[i] * p.telephonyPerMinUsd));
   const measuredPerMinUsd = sum(voiceMin) ? sum(voiceCost) / sum(voiceMin) : 0;
   const modelPerMinUsd = modelCostPerMinuteUsd(p);
   const perMinUsd = voice.length >= 3 ? measuredPerMinUsd : modelPerMinUsd;
@@ -85,6 +85,7 @@ export function economicsReport(conversations: Conversation[], p = config.pricin
     },
     assumptions: {
       source: voice.length >= 3 ? 'measured from your calls' : 'planning model (fewer than 3 calls recorded)',
+      costPerMinInr: round(perMinUsd * p.usdToInr, 2),
       modelCostPerMinInr: round(modelPerMinUsd * p.usdToInr, 2),
       usdToInr: p.usdToInr,
       receptionistMonthlyInr: human,
@@ -94,13 +95,20 @@ export function economicsReport(conversations: Conversation[], p = config.pricin
   };
 }
 
+/**
+ * Tokens per call minute, measured on 4 browser test calls (4.8 min, Dec 2026).
+ * The Live API bills the whole context again on every turn, so this is far
+ * above the raw 25 audio tokens per second.
+ */
+const TOKENS_PER_MIN = { audioIn: 8650, audioOut: 1030, textIn: 12270, textOut: 80 };
+
 export function modelCostPerMinuteUsd(p = config.pricing): number {
-  const tokPerMin = 25 * 60;
-  const audioIn = tokPerMin * 0.5 * 3; // caller audio, re-read as context
-  const audioOut = tokPerMin * 0.4;
-  const textIn = 1500; // system prompt + tool results per minute (rough)
+  const t = TOKENS_PER_MIN;
   return (
-    (audioIn * p.liveInputPerMTokAudio + audioOut * p.liveOutputPerMTokAudio + textIn * p.liveInputPerMTokText) / M +
+    (t.audioIn * p.liveInputPerMTokAudio +
+      t.audioOut * p.liveOutputPerMTokAudio +
+      t.textIn * p.liveInputPerMTokText +
+      t.textOut * p.liveOutputPerMTokText) / M +
     p.telephonyPerMinUsd
   );
 }

@@ -17,6 +17,7 @@ export function handleTwilioSocket(ws: WebSocket, agent: AgentService, twilio: T
   let streamSid = '';
   let callSid = '';
   let transferring = false;
+  let stopped = false; // caller may hang up while Gemini is still connecting
   const early: Buffer[] = [];
 
   const send = (obj: unknown) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(obj));
@@ -37,7 +38,7 @@ export function handleTwilioSocket(ws: WebSocket, agent: AgentService, twilio: T
         const booking = p.bookingId ? store.getBooking(p.bookingId) : undefined;
         log.log(`Call ${callSid} started (${p.direction ?? 'inbound'})`);
         try {
-          session = await agent.startVoice(
+          const s = await agent.startVoice(
             {
               channel: 'phone',
               direction: p.direction === 'outbound' ? 'outbound' : 'inbound',
@@ -56,6 +57,11 @@ export function handleTwilioSocket(ws: WebSocket, agent: AgentService, twilio: T
               onEndCall: () => void twilio.hangUp(callSid),
             },
           );
+          if (stopped || ws.readyState !== ws.OPEN) {
+            await s.end();
+            break;
+          }
+          session = s;
           session.on('audio', (pcm: Buffer) => {
             if (transferring) return;
             send({ event: 'media', streamSid, media: { payload: geminiToTwilio(pcm) } });
@@ -78,6 +84,7 @@ export function handleTwilioSocket(ws: WebSocket, agent: AgentService, twilio: T
       }
       case 'stop':
         log.log(`Call ${callSid} stream stopped`);
+        stopped = true;
         await session?.end();
         break;
     }

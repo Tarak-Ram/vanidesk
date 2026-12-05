@@ -11,12 +11,16 @@ import { LiveAgentSession } from '../agent/live-session';
 export function handleBrowserSocket(ws: WebSocket, agent: AgentService) {
   const log = new Logger('BrowserVoice');
   let session: LiveAgentSession | undefined;
+  let starting = false;
+  let stopped = false; // caller pressed stop, possibly while Gemini was still connecting
   const send = (obj: unknown) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(obj));
 
   const start = async () => {
-    if (session) return;
+    if (session || starting) return;
+    starting = true;
+    stopped = false;
     try {
-      session = await agent.startVoice(
+      const s = await agent.startVoice(
         { channel: 'browser', direction: 'inbound' },
         {
           // In the browser demo there is no phone line to bridge, so we show the handoff
@@ -24,6 +28,8 @@ export function handleBrowserSocket(ws: WebSocket, agent: AgentService) {
           onHandoff: () => false,
         },
       );
+      if (stopped || ws.readyState !== ws.OPEN) return void (await s.end());
+      session = s;
       send({ type: 'started', conversationId: session.conversation.id });
       session.on('audio', (pcm: Buffer) => ws.readyState === ws.OPEN && ws.send(pcm));
       session.on('interrupted', () => send({ type: 'interrupted' }));
@@ -38,6 +44,8 @@ export function handleBrowserSocket(ws: WebSocket, agent: AgentService) {
       log.error(e);
       send({ type: 'error', message: e?.message ?? String(e) });
       session = undefined;
+    } finally {
+      starting = false;
     }
   };
 
@@ -55,7 +63,10 @@ export function handleBrowserSocket(ws: WebSocket, agent: AgentService) {
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'start') await start();
     else if (msg.type === 'text' && typeof msg.text === 'string') session?.sendText(msg.text.slice(0, 500));
-    else if (msg.type === 'stop') await session?.end();
+    else if (msg.type === 'stop') {
+      stopped = true;
+      await session?.end();
+    }
   });
 
   ws.on('close', () => void session?.end());
