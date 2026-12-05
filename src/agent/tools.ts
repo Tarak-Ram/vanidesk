@@ -121,7 +121,7 @@ export async function runTool(
         const svc = findService(biz.services, args.service);
         const slots = store.availableSlots(date, svc?.durationMin);
         return slots.length
-          ? { date, free_times: slots.slice(0, 12), total_free: slots.length }
+          ? { date, free_times: slots, total_free: slots.length }
           : { date, free_times: [], note: 'Closed or fully booked on this date.' };
       }
       case 'book_appointment': {
@@ -130,11 +130,15 @@ export async function runTool(
         const date = String(args.date);
         const time = String(args.time);
         if (!store.availableSlots(date, svc.durationMin).includes(time)) {
-          return { error: 'That time is not free.', free_times: store.availableSlots(date, svc.durationMin).slice(0, 6) };
+          return { error: 'That time is not free.', free_times: store.availableSlots(date, svc.durationMin) };
         }
+        const customerName = String(args.customer_name ?? '').trim();
+        if (!customerName) return { error: 'Ask for the customer name first.' };
+        const phone = cleanPhone(args.phone) ?? cleanPhone(conversation.customerPhone);
+        if (!phone) return { error: 'Ask for a 10-digit phone number first.' };
         const b = store.createBooking({
-          customerName: String(args.customer_name),
-          phone: cleanPhone(args.phone) ?? cleanPhone(conversation.customerPhone),
+          customerName,
+          phone,
           service: svc.name,
           date,
           time,
@@ -161,7 +165,7 @@ export async function runTool(
         b.status = 'cancelled';
         const ok = store.availableSlots(String(args.date), svc?.durationMin).includes(String(args.time));
         b.status = 'booked';
-        if (!ok) return { error: 'That time is not free.', free_times: store.availableSlots(String(args.date), svc?.durationMin).slice(0, 6) };
+        if (!ok) return { error: 'That time is not free.', free_times: store.availableSlots(String(args.date), svc?.durationMin) };
         store.updateBooking(b.id, { date: String(args.date), time: String(args.time), status: 'rescheduled' });
         return { ok: true, booking_id: b.id, from: old, to: { date: args.date, time: args.time } };
       }
@@ -172,10 +176,12 @@ export async function runTool(
         return { ok: true, booking_id: b.id };
       }
       case 'take_message': {
+        const message = String(args.message ?? '').trim();
+        if (!message) return { error: 'Ask what message to leave.' };
         const f = store.addFollowUp({
           name: args.name ?? 'Unknown',
           phone: cleanPhone(args.phone) ?? cleanPhone(conversation.customerPhone),
-          message: String(args.message),
+          message,
           reason: 'message',
           conversationId: conversation.id,
         });
@@ -199,7 +205,7 @@ export async function runTool(
       }
       case 'end_call': {
         setTimeout(() => ctx.effects?.onEndCall?.(), 1500);
-        return { ok: true };
+        return { ok: true, note: 'Say nothing more.' };
       }
       default:
         return { error: `Unknown tool ${name}` };
@@ -213,13 +219,20 @@ export async function runTool(
   return result;
 }
 
-function findService(services: { name: string; durationMin: number }[], q?: string) {
+/** Exact name, else the single best word overlap. A tie returns nothing, so the agent asks. */
+function findService<T extends { name: string }>(services: T[], q?: string): T | undefined {
   if (!q) return undefined;
-  const s = String(q).toLowerCase();
-  return (
-    services.find((x) => x.name.toLowerCase() === s) ??
-    services.find((x) => x.name.toLowerCase().includes(s) || s.includes(x.name.toLowerCase().split(' ')[0]))
-  );
+  const exact = services.find((x) => x.name.toLowerCase() === String(q).toLowerCase());
+  if (exact) return exact;
+  const words = (v: string) => v.toLowerCase().replace(/\(.*?\)/g, '').replace(/\btooth\b/g, 'teeth').split(/[^a-z]+/).filter(Boolean);
+  const want = words(String(q));
+  const scored = services.map((s) => {
+    const have = words(s.name);
+    return { s, score: want.filter((w) => have.includes(w)).length / Math.max(have.length, want.length, 1) };
+  });
+  const best = Math.max(0, ...scored.map((x) => x.score));
+  const top = scored.filter((x) => x.score === best);
+  return best > 0 && top.length === 1 ? top[0].s : undefined;
 }
 
 function cleanPhone(p?: string): string | undefined {

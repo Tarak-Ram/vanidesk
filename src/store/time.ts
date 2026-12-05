@@ -39,7 +39,10 @@ export function weekdayKey(date: string): string {
 }
 
 export function isValidDate(date: string) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(date) && !Number.isNaN(new Date(`${date}T12:00:00Z`).getTime());
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  const d = new Date(`${date}T12:00:00Z`);
+  // Round trip rejects days like 2027-02-30, which Date silently rolls into March.
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === date;
 }
 
 /**
