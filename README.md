@@ -4,6 +4,14 @@
 
 Built on the **Gemini Live API** (real-time voice) and **Gemini 3.5 Flash-Lite** (WhatsApp and summaries). Made for the *Build with Google Gemini* hackathon, Customer & Frontline Voice Agents track.
 
+## Try it
+
+Live demo: https://vanidesk-us.onrender.com (the host may sleep when idle, so the first load can take up to a minute).
+
+- **Works now:** open **Talk**, allow the microphone, use headphones, and speak or type in English, Telugu, Hindi or Tamil. Book, reschedule or cancel an appointment, ask a clinic question, leave a message, or describe an emergency. Then look at **Bookings**, **Conversations** (summary, cost, response time), **Insights** and **Economics**.
+- **Needs the owner PIN:** changing the business setup, and reading a full transcript. The PIN is in the submission notes.
+- **Not connected on the live demo:** phone and WhatsApp. They need a Twilio number (see below). The demo business, bookings and caller details are invented, and the data resets when the host restarts.
+
 ## Architecture
 
 ```mermaid
