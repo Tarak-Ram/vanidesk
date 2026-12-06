@@ -7,6 +7,9 @@ import { defaultBusiness } from './default-business';
 import { Booking, BusinessProfile, Channel, Conversation, Db, FollowUp } from './types';
 import { freeSlots, nowIso } from './time';
 
+const SAVE_DELAY_MS = 200;
+const SAVE_RETRY_MS = 5_000;
+
 /**
  * Tiny JSON-file store. Good enough for a prototype and a demo;
  * the interface is small so it can be swapped for PostgreSQL later.
@@ -38,10 +41,17 @@ export class StoreService {
     return { business: structuredClone(defaultBusiness), bookings: [], conversations: [], followUps: [] };
   }
 
-  /** Debounced atomic write. */
-  private persist() {
+  /** Debounced atomic write. A failed write (disk full, bad path) is logged and tried again, never thrown. */
+  private persist(delayMs = SAVE_DELAY_MS) {
     clearTimeout(this.saveTimer);
-    this.saveTimer = setTimeout(() => this.flush(), 200);
+    this.saveTimer = setTimeout(() => {
+      try {
+        this.flush();
+      } catch (e) {
+        this.log.error(`Could not save ${config.dataFile}, trying again in ${SAVE_RETRY_MS / 1000}s: ${e}`);
+        this.persist(SAVE_RETRY_MS);
+      }
+    }, delayMs);
   }
 
   flush() {

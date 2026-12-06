@@ -4,7 +4,7 @@ vi.hoisted(() => {
   process.env.DATA_FILE = 'dist/test-db.json';
 });
 
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { geminiToTwilio, mulawToPcm16, pcm16ToMulaw, resample, twilioToGemini } from '../src/audio/codec';
 import { freeSlots } from '../src/store/time';
 import { defaultBusiness } from '../src/store/default-business';
@@ -15,6 +15,7 @@ import { insights } from '../src/agent/insights';
 import { economicsReport, estimateCostUsd, latencyStats } from '../src/agent/economics';
 import { buildSystemPrompt, kickoffMessage } from '../src/agent/prompt';
 import { AgentService } from '../src/agent/agent.service';
+import { SummaryService } from '../src/agent/summary.service';
 import { config } from '../src/config';
 
 beforeAll(() => rmSync('dist/test-db.json', { force: true }));
@@ -201,6 +202,74 @@ describe('voice limits', () => {
       expect(agent.activeVoiceSessions).toBe(0);
     } finally {
       vi.useRealTimers();
+    }
+  });
+});
+
+describe('failure handling', () => {
+  it('gives up on a Gemini Live connect that hangs, frees the line and closes a late session', async () => {
+    vi.useFakeTimers();
+    try {
+      let connected!: (s: any) => void;
+      const close = vi.fn();
+      const connect = vi.fn(() => new Promise((resolve) => (connected = resolve)));
+      const gemini = { client: { live: { connect } }, textClient: {} };
+      const agent = new AgentService(gemini as any, new StoreService(), { finalize: async () => {} } as any);
+      const started = expect(agent.startVoice({ channel: 'browser', direction: 'inbound' })).rejects.toThrow(
+        'Gemini Live connect timed out after 10000 ms',
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+      await started;
+      expect(agent.activeVoiceSessions).toBe(0);
+      connected({ close, sendRealtimeInput: () => {} });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('finishes a call without a summary when the summary call hangs', async () => {
+    vi.useFakeTimers();
+    try {
+      const store = new StoreService();
+      const gemini = { textClient: { models: { generateContent: () => new Promise(() => {}) } } };
+      const summaries = new SummaryService(gemini as any, store);
+      const c = store.createConversation('browser', 'inbound');
+      c.transcript.push({ role: 'customer', text: 'hello', at: '2026-12-06T10:00:00Z' });
+      const done = summaries.finalize(c);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await done;
+      expect(c.summary).toBeUndefined();
+      expect(c.costUsd).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the data in memory when a save fails and writes it on the retry', async () => {
+    const saved = config.dataFile;
+    const good = 'dist/test-retry-db.json';
+    const blocker = 'dist/test-blocker'; // a file, so a path below it cannot be created
+    vi.useFakeTimers();
+    try {
+      mkdirSync('dist', { recursive: true });
+      writeFileSync(blocker, 'x');
+      config.dataFile = good;
+      const store = new StoreService();
+      config.dataFile = `${blocker}/sub/db.json`;
+      store.setBusiness({ ...structuredClone(defaultBusiness), name: 'Kept In Memory' });
+      expect(() => vi.advanceTimersByTime(200)).not.toThrow(); // no uncaught error from the timer
+      expect(existsSync(good)).toBe(false);
+      config.dataFile = good;
+      vi.advanceTimersByTime(5_000); // the retry
+      expect(JSON.parse(readFileSync(good, 'utf8')).business.name).toBe('Kept In Memory');
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+      rmSync(good, { force: true });
+      rmSync(blocker, { force: true });
+      config.dataFile = saved;
     }
   });
 });

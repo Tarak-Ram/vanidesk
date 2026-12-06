@@ -16,7 +16,10 @@ import { nowIso } from '../store/time';
 import { buildSystemPrompt, CallContext, kickoffMessage } from './prompt';
 import { endCallDeclaration, runTool, ToolEffects, toolDeclarations } from './tools';
 import { SummaryService } from './summary.service';
+import { withTimeout } from './timeout';
 
+/** Longest we wait for Gemini Live to accept a call. A hung connect would hold a voice line. */
+const LIVE_CONNECT_MS = 10_000;
 /** A frame louder than this (RMS of PCM16) counts as the caller speaking. Raise it on noisy lines. */
 const SPEECH_RMS = 500;
 /** A longer gap than this is not a reply to what the caller said. */
@@ -73,7 +76,7 @@ export class LiveAgentSession extends EventEmitter {
   async start() {
     const biz = this.store.getBusiness();
     const g = config.gemini;
-    this.session = await this.ai.live.connect({
+    const connecting = this.ai.live.connect({
       model: g.liveModel,
       config: {
         responseModalities: [Modality.AUDIO],
@@ -108,6 +111,13 @@ export class LiveAgentSession extends EventEmitter {
         },
       },
     });
+    try {
+      this.session = await withTimeout(connecting, LIVE_CONNECT_MS, 'Gemini Live connect');
+    } catch (e) {
+      // If it connects after we gave up, close it so no session is left open.
+      connecting.then((late) => late.close()).catch(() => {});
+      throw e;
+    }
     this.addLine('system', `Call started (${this.ctx.channel}, ${this.ctx.direction})`);
     this.session.sendRealtimeInput({ text: kickoffMessage(biz, this.ctx) });
     if (!this.closed) this.limitTimer = setTimeout(() => this.wrapUp(), config.maxCallSeconds * 1000);

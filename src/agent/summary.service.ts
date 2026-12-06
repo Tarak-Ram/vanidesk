@@ -5,6 +5,10 @@ import { StoreService } from '../store/store.service';
 import { Conversation, ConversationSummary } from '../store/types';
 import { GeminiService } from './gemini.service';
 import { estimateCostUsd } from './economics';
+import { withTimeout } from './timeout';
+
+/** A hung summary call must not hold the call's cleanup open for ever. */
+const SUMMARY_MS = 20_000;
 
 @Injectable()
 export class SummaryService {
@@ -18,7 +22,7 @@ export class SummaryService {
   /** Adds an owner-friendly summary and a cost estimate to a finished conversation. */
   async finalize(c: Conversation) {
     try {
-      c.summary = await this.summarize(c);
+      c.summary = await withTimeout(this.summarize(c), SUMMARY_MS, 'Summary');
     } catch (e) {
       this.log.warn(`Summary failed: ${e}`);
     }

@@ -162,6 +162,22 @@ The prototype keeps data in a JSON file, which resets on every redeploy. Firesto
   - `STREAM_TOKEN`: the secret that `/ws/twilio` requires. A random value is made at each start if empty; set it if you run more than one instance.
 - **Prototype limits:** names, bookings, conversation summaries and last lines are readable without a PIN, and the browser voice socket (`/ws/browser`) is open to anyone, within the limits above. Use invented data only.
 
+## Failure handling
+
+Each part has a limit, and a defined result when it fails. The prototype does not retry model calls: a failed step ends cleanly and tells the customer.
+
+| Part | Limit | When it fails |
+|---|---|---|
+| Voice line (browser or phone) | `MAX_CONCURRENT_CALLS`, `MAX_CALL_SECONDS`, 1 MiB per WebSocket frame, 500 characters per typed message | A new caller gets "busy". At the time limit the agent says goodbye, then hangs up. |
+| Gemini Live connect | 10 s | The call is refused and the line is freed. A session that connects late is closed. |
+| Gemini Live, mid-call | None | If Gemini closes the session, the call ends and is summarised. There is no reconnect. |
+| WhatsApp reply | 12 s, 5 tool rounds, 400 output tokens | The whole turn is dropped from history, so later messages still work. The customer is asked to send it again. |
+| Tools | Input checks on date, time, service and phone | An error goes back to the model and nothing is changed. A reschedule restores the old slot if the new one is not free. |
+| Post-call summary | 20 s | The call is saved without a summary. |
+| JSON store | Written 200 ms after a change, to a temp file, then renamed | A failed write is logged and tried again every 5 s. Data stays in memory meanwhile. A crash can lose the last 200 ms. |
+
+The JSON file resets on every redeploy (see above). It has no size limit, and `/api` and `/ws/browser` have no per-IP rate limit.
+
 ## How it's built
 
 ```
@@ -172,6 +188,7 @@ src/
     tools.ts          Tool declarations and execution (booking, handoff, messages)
     prompt.ts         System prompt
     summary.service.ts  Post-call summary (JSON schema output)
+    timeout.ts        withTimeout(): gives up on a slow Gemini call
     economics.ts      Cost per call and AI-vs-receptionist report
   audio/codec.ts      μ-law ↔ PCM16, resampling 8k/16k/24k
   channels/           Browser WebSocket, Twilio media stream, Twilio webhooks
