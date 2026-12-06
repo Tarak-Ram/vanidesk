@@ -1,8 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'fs';
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'fs';
 import { dirname } from 'path';
 import { config } from '../config';
+import { metrics } from '../metrics';
 import { defaultBusiness } from './default-business';
 import { Booking, BusinessProfile, Channel, Conversation, Db, FollowUp } from './types';
 import { freeSlots, nowIso } from './time';
@@ -19,6 +20,8 @@ export class StoreService {
   private readonly log = new Logger(StoreService.name);
   private db: Db;
   private saveTimer?: NodeJS.Timeout;
+  /** Set when the last write failed, cleared by the next one that works. */
+  private saveError?: string;
 
   constructor() {
     this.db = this.load();
@@ -56,10 +59,30 @@ export class StoreService {
 
   flush() {
     const file = config.dataFile;
-    mkdirSync(dirname(file), { recursive: true });
-    const tmp = `${file}.tmp`;
-    writeFileSync(tmp, JSON.stringify(this.db, null, 2));
-    renameSync(tmp, file);
+    try {
+      mkdirSync(dirname(file), { recursive: true });
+      const tmp = `${file}.tmp`;
+      writeFileSync(tmp, JSON.stringify(this.db, null, 2));
+      renameSync(tmp, file);
+      this.saveError = undefined;
+    } catch (e) {
+      this.saveError = String(e);
+      metrics.count('save_failed');
+      throw e;
+    }
+  }
+
+  /** True if the data directory can be written and the last save worked. Used by /api/health. */
+  writable(): boolean {
+    if (this.saveError) return false;
+    try {
+      const dir = dirname(config.dataFile);
+      mkdirSync(dir, { recursive: true });
+      accessSync(dir, constants.W_OK);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   // ---------- business ----------

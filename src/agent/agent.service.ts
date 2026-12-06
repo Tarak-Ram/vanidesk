@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Content } from '@google/genai';
 import { config } from '../config';
+import { metrics } from '../metrics';
 import { StoreService } from '../store/store.service';
 import { Conversation } from '../store/types';
 import { nowIso } from '../store/time';
@@ -52,7 +53,10 @@ export class AgentService {
 
   /** Start a real-time voice conversation (browser or phone). */
   async startVoice(ctx: CallContext, effects?: ToolEffects): Promise<LiveAgentSession> {
-    if (this.live.size >= config.maxConcurrentCalls) throw new Error('BUSY');
+    if (this.live.size >= config.maxConcurrentCalls) {
+      metrics.count('busy_refused');
+      throw new Error('BUSY');
+    }
     const s = new LiveAgentSession(this.gemini.client, this.store, this.summaries, ctx, effects);
     this.live.add(s);
     s.once('ended', () => this.live.delete(s));
@@ -96,6 +100,7 @@ export class AgentService {
     const c = thread.conversation;
     c.transcript.push({ role: 'customer', text, at: nowIso() });
     const before = thread.history.length;
+    const startedAt = Date.now();
     thread.history.push({ role: 'user', parts: [{ text }] });
 
     const biz = this.store.getBusiness();
@@ -127,6 +132,8 @@ export class AgentService {
         if (modelContent) thread.history.push(modelContent);
         if (!calls.length) {
           reply = res.text?.trim() || '';
+          // Only a real reply is timed; a failure or a time-out says nothing about reply speed.
+          if (reply) (c.latencyMs ??= []).push(Date.now() - startedAt);
           break;
         }
         const responses = [];
@@ -144,7 +151,8 @@ export class AgentService {
     } catch (e) {
       // Drop this whole turn: a function call left without its response breaks every later message.
       thread.history.length = before;
-      this.log.error(`WhatsApp reply failed: ${e}`);
+      this.log.error(`WhatsApp reply failed: conversation=${c.id} ${e}`);
+      metrics.count(e instanceof ChatTimeout ? 'whatsapp_timeout' : 'whatsapp_failed');
       if (e instanceof ChatTimeout) reply = 'Sorry, that took too long. Please send your message again.';
     }
 

@@ -5,21 +5,25 @@ import {
   Controller,
   ExecutionContext,
   Get,
+  Header,
   Injectable,
   Param,
   Patch,
   Post,
   Put,
+  ServiceUnavailableException,
   UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
 import { AgentService } from '../agent/agent.service';
 import { economicsReport } from '../agent/economics';
 import { insights } from '../agent/insights';
+import { renderMetrics } from '../agent/prometheus';
 import { toolStats } from '../agent/tool-stats';
 import { GeminiService } from '../agent/gemini.service';
 import { TwilioService } from '../channels/twilio.service';
 import { config } from '../config';
+import { metrics } from '../metrics';
 import { StoreService } from '../store/store.service';
 import { BusinessProfile } from '../store/types';
 
@@ -73,7 +77,28 @@ export class ApiController {
       handoffPhone: Boolean(config.handoffPhone),
       publicUrl: config.publicUrl || null,
       activeCalls: this.agent.activeVoiceSessions,
+      failures: metrics.snapshot(),
     };
+  }
+
+  /** Prometheus text format: uptime, calls, failures, HTTP counts and reply times. */
+  @Get('metrics')
+  @Header('Content-Type', 'text/plain; version=0.0.4; charset=utf-8')
+  prometheus() {
+    return renderMetrics({
+      activeCalls: this.agent.activeVoiceSessions,
+      conversations: this.store.listConversations(),
+      uptimeSec: Math.round(process.uptime()),
+    });
+  }
+
+  /** For uptime checks. 503 when Gemini is not set up or the data file cannot be written. */
+  @Get('health')
+  health() {
+    const checks = { gemini: this.gemini.ready, store: this.store.writable() };
+    const body = { ok: checks.gemini && checks.store, ...checks, uptimeSec: Math.round(process.uptime()) };
+    if (!body.ok) throw new ServiceUnavailableException(body);
+    return body;
   }
 
   @Get('business')

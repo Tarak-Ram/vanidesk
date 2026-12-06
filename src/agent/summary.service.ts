@@ -1,11 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Type } from '@google/genai';
 import { config } from '../config';
+import { metrics } from '../metrics';
 import { StoreService } from '../store/store.service';
 import { Conversation, ConversationSummary } from '../store/types';
 import { GeminiService } from './gemini.service';
 import { estimateCostUsd } from './economics';
-import { withTimeout } from './timeout';
+import { TimeoutError, withTimeout } from './timeout';
 
 /** A hung summary call must not hold the call's cleanup open for ever. */
 const SUMMARY_MS = 20_000;
@@ -24,7 +25,8 @@ export class SummaryService {
     try {
       c.summary = await withTimeout(this.summarize(c), SUMMARY_MS, 'Summary');
     } catch (e) {
-      this.log.warn(`Summary failed: ${e}`);
+      metrics.count(e instanceof TimeoutError ? 'summary_timeout' : 'summary_failed');
+      this.log.warn(`Summary failed: conversation=${c.id} ${e}`);
     }
     c.costUsd = estimateCostUsd(c);
     this.store.saveConversation(c);

@@ -76,7 +76,7 @@ export function handleTwilioSocket(ws: WebSocket, agent: AgentService, twilio: T
           for (const b of early.splice(0)) session.sendAudio(b);
         } catch (e: any) {
           if (e?.message === 'BUSY') log.warn(`All lines busy, hanging up call ${callSid}`);
-          else log.error(`Could not start agent: ${e}`);
+          else log.error(`Could not start agent for call ${callSid}: ${e}`);
           void twilio.hangUp(callSid);
         }
         break;

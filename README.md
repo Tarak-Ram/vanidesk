@@ -178,6 +178,18 @@ Each part has a limit, and a defined result when it fails. The prototype does no
 
 The JSON file resets on every redeploy (see above). It has no size limit, and `/api` and `/ws/browser` have no per-IP rate limit.
 
+## Monitoring
+
+| Where | What it gives you |
+|---|---|
+| `GET /api/health` | `200` with `{ok, gemini, store, uptimeSec}`. `503` if Gemini is not set up or the data file cannot be written. Point the host's health check here (`/health` is only the web page). |
+| `GET /api/status` | Active calls, and `failures`: counts since the server started (summary, Gemini Live connect, WhatsApp, saves, busy refusals, unhandled errors). Counts reset on restart. |
+| `GET /api/metrics` | The same counts, plus HTTP requests by status class, saved conversations by channel, and reply times (voice and WhatsApp), in Prometheus text format. It holds no names or numbers. |
+| `GET /api/tool-stats` | Calls, errors and average time per tool. |
+| Logs | Failures carry `conversation=<id>`, so an error can be tied to a conversation. HTTP failures (4xx, 5xx), writes and requests over 1 s are logged without the query string. |
+
+A rejected promise that nothing handled is logged and counted, and the server keeps running. An uncaught exception is logged, the data is saved, and the process exits so the host restarts it.
+
 ## How it's built
 
 ```
@@ -189,6 +201,7 @@ src/
     prompt.ts         System prompt
     summary.service.ts  Post-call summary (JSON schema output)
     timeout.ts        withTimeout(): gives up on a slow Gemini call
+    prometheus.ts     Text for GET /api/metrics
     economics.ts      Cost per call and AI-vs-receptionist report
   audio/codec.ts      μ-law ↔ PCM16, resampling 8k/16k/24k
   channels/           Browser WebSocket, Twilio media stream, Twilio webhooks

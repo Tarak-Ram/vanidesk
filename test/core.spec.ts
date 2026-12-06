@@ -4,7 +4,9 @@ vi.hoisted(() => {
   process.env.DATA_FILE = 'dist/test-db.json';
 });
 
+import { EventEmitter } from 'events';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { Logger } from '@nestjs/common';
 import { geminiToTwilio, mulawToPcm16, pcm16ToMulaw, resample, twilioToGemini } from '../src/audio/codec';
 import { freeSlots } from '../src/store/time';
 import { defaultBusiness } from '../src/store/default-business';
@@ -16,6 +18,10 @@ import { economicsReport, estimateCostUsd, latencyStats } from '../src/agent/eco
 import { buildSystemPrompt, kickoffMessage } from '../src/agent/prompt';
 import { AgentService } from '../src/agent/agent.service';
 import { SummaryService } from '../src/agent/summary.service';
+import { ApiController } from '../src/api/api.controller';
+import { accessLog } from '../src/http-log';
+import { metrics } from '../src/metrics';
+import { installProcessHandlers } from '../src/process-handlers';
 import { config } from '../src/config';
 
 beforeAll(() => rmSync('dist/test-db.json', { force: true }));
@@ -167,8 +173,9 @@ function fakeAgent(generateContent: (req: any) => Promise<any> = async () => ({ 
     close: () => {},
   }));
   const gemini = { client: { live: { connect } }, textClient: { models: { generateContent } } };
-  const agent = new AgentService(gemini as any, new StoreService(), { finalize: async () => {} } as any);
-  return { agent, connect, sent };
+  const store = new StoreService();
+  const agent = new AgentService(gemini as any, store, { finalize: async () => {} } as any);
+  return { agent, connect, sent, store };
 }
 
 describe('voice limits', () => {
@@ -209,6 +216,7 @@ describe('voice limits', () => {
 describe('failure handling', () => {
   it('gives up on a Gemini Live connect that hangs, frees the line and closes a late session', async () => {
     vi.useFakeTimers();
+    metrics.reset();
     try {
       let connected!: (s: any) => void;
       const close = vi.fn();
@@ -220,6 +228,7 @@ describe('failure handling', () => {
       );
       await vi.advanceTimersByTimeAsync(10_000);
       await started;
+      expect(metrics.snapshot().counts.live_connect_timeout).toBe(1);
       expect(agent.activeVoiceSessions).toBe(0);
       connected({ close, sendRealtimeInput: () => {} });
       await vi.advanceTimersByTimeAsync(0);
@@ -231,6 +240,7 @@ describe('failure handling', () => {
 
   it('finishes a call without a summary when the summary call hangs', async () => {
     vi.useFakeTimers();
+    metrics.reset();
     try {
       const store = new StoreService();
       const gemini = { textClient: { models: { generateContent: () => new Promise(() => {}) } } };
@@ -242,12 +252,14 @@ describe('failure handling', () => {
       await done;
       expect(c.summary).toBeUndefined();
       expect(c.costUsd).toBeDefined();
+      expect(metrics.snapshot().counts.summary_timeout).toBe(1);
     } finally {
       vi.useRealTimers();
     }
   });
 
   it('keeps the data in memory when a save fails and writes it on the retry', async () => {
+    metrics.reset();
     const saved = config.dataFile;
     const good = 'dist/test-retry-db.json';
     const blocker = 'dist/test-blocker'; // a file, so a path below it cannot be created
@@ -261,15 +273,197 @@ describe('failure handling', () => {
       store.setBusiness({ ...structuredClone(defaultBusiness), name: 'Kept In Memory' });
       expect(() => vi.advanceTimersByTime(200)).not.toThrow(); // no uncaught error from the timer
       expect(existsSync(good)).toBe(false);
+      expect(metrics.snapshot().counts.save_failed).toBe(1);
+      expect(store.writable()).toBe(false);
       config.dataFile = good;
       vi.advanceTimersByTime(5_000); // the retry
       expect(JSON.parse(readFileSync(good, 'utf8')).business.name).toBe('Kept In Memory');
+      expect(store.writable()).toBe(true);
     } finally {
       vi.clearAllTimers();
       vi.useRealTimers();
       rmSync(good, { force: true });
       rmSync(blocker, { force: true });
       config.dataFile = saved;
+    }
+  });
+});
+
+describe('observability', () => {
+  const api = (gemini: { ready: boolean }, store = new StoreService(), agent: any = { activeVoiceSessions: 0 }) =>
+    new ApiController(store, agent, gemini as any, { configured: false } as any);
+
+  it('counts failures, shows them on /api/status and puts the conversation id in the log', async () => {
+    metrics.reset();
+    const errors = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    const max = config.maxConcurrentCalls;
+    config.maxConcurrentCalls = 1;
+    try {
+      // WhatsApp: the model throws.
+      const { agent } = fakeAgent(async () => {
+        throw new Error('boom');
+      });
+      expect(await agent.chat('+919876543210', 'hi')).toMatch(/could not process/);
+      expect(errors.mock.calls.some(([m]) => /WhatsApp reply failed: conversation=[0-9a-f-]{36} /.test(String(m)))).toBe(true);
+
+      // Voice: a second caller while the only line is busy, then a connect that fails.
+      const ctx = { channel: 'browser' as const, direction: 'inbound' as const };
+      const { agent: voice } = fakeAgent();
+      const first = await voice.startVoice(ctx);
+      await expect(voice.startVoice(ctx)).rejects.toThrow('BUSY');
+      await first.end();
+      const broken = new AgentService(
+        { client: { live: { connect: async () => Promise.reject(new Error('bad key')) } }, textClient: {} } as any,
+        new StoreService(),
+        { finalize: async () => {} } as any,
+      );
+      await expect(broken.startVoice(ctx)).rejects.toThrow('bad key');
+      expect(errors.mock.calls.some(([m]) => /Gemini Live connect failed: conversation=[0-9a-f-]{36} /.test(String(m)))).toBe(true);
+
+      // Summary: the model throws.
+      const store = new StoreService();
+      const c = store.createConversation('browser', 'inbound');
+      c.transcript.push({ role: 'customer', text: 'hello', at: '2026-12-06T10:00:00Z' });
+      const failing = { textClient: { models: { generateContent: async () => Promise.reject(new Error('quota')) } } };
+      await new SummaryService(failing as any, store).finalize(c);
+
+      expect(api({ ready: true }).status().failures.counts).toEqual({
+        whatsapp_failed: 1,
+        busy_refused: 1,
+        live_connect_failed: 1,
+        summary_failed: 1,
+      });
+    } finally {
+      config.maxConcurrentCalls = max;
+      errors.mockRestore();
+    }
+  });
+
+  it('logs and counts unhandled rejections, and saves then exits on an uncaught exception', () => {
+    metrics.reset();
+    const errors = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    try {
+      const proc = new EventEmitter() as any;
+      proc.exit = vi.fn();
+      const store = { flush: vi.fn() };
+      installProcessHandlers(proc, store);
+
+      proc.emit('unhandledRejection', new Error('lost promise'));
+      expect(proc.exit).not.toHaveBeenCalled();
+      expect(errors.mock.calls.some(([m]) => String(m).includes('Unhandled rejection: Error: lost promise'))).toBe(true);
+
+      store.flush.mockImplementation(() => {
+        throw new Error('disk gone'); // a failed save must not stop the exit
+      });
+      proc.emit('uncaughtException', new Error('bad state'));
+      expect(store.flush).toHaveBeenCalledOnce();
+      expect(proc.exit).toHaveBeenCalledWith(1);
+      expect(metrics.snapshot().counts).toEqual({ unhandled_rejection: 1, uncaught_exception: 1 });
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('counts every request and logs only failures, writes and slow requests, without the query string', () => {
+    metrics.reset();
+    const spies = {
+      log: vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {}),
+      warn: vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {}),
+      error: vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {}),
+    };
+    try {
+      const hit = (method: string, url: string, status: number) => {
+        const res = Object.assign(new EventEmitter(), { statusCode: status }) as any;
+        accessLog({ method, originalUrl: url } as any, res, () => {});
+        res.emit('finish');
+      };
+      hit('GET', '/api/status', 200); // a poll: counted, not logged
+      hit('GET', '/api/conversations/abc?token=secret', 401);
+      hit('PUT', '/api/business', 200);
+      hit('GET', '/api/economics', 500);
+
+      expect(spies.log.mock.calls.map(([m]) => String(m).replace(/\d+ms/, 'Nms'))).toEqual(['PUT /api/business 200 Nms']);
+      expect(spies.warn.mock.calls.map(([m]) => String(m).replace(/\d+ms/, 'Nms'))).toEqual(['GET /api/conversations/abc 401 Nms']);
+      expect(spies.error.mock.calls.map(([m]) => String(m).replace(/\d+ms/, 'Nms'))).toEqual(['GET /api/economics 500 Nms']);
+      expect(metrics.requests()).toEqual({ '2xx': 2, '4xx': 1, '5xx': 1 });
+    } finally {
+      Object.values(spies).forEach((s) => s.mockRestore());
+    }
+  });
+
+  it('times WhatsApp replies, but not failures or time-outs, and keeps them out of the voice figures', async () => {
+    const phone = '+919000000001';
+    const ok = fakeAgent(async () => ({ text: 'Hello' }));
+    await ok.agent.chat(phone, 'hi');
+    const c = ok.store.listConversations().find((x) => x.customerPhone === phone)!;
+    expect(c.latencyMs).toHaveLength(1);
+    expect(c.latencyMs![0]).toBeGreaterThanOrEqual(0);
+    expect(economicsReport([c]).measured.avgLatencyMs).toBeNull(); // voice only
+    expect(insights([c], []).avgLatencyMs).toBeNull();
+
+    const errors = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      const failing = fakeAgent(async () => Promise.reject(new Error('boom')));
+      await failing.agent.chat('+919000000002', 'hi');
+      expect(failing.store.listConversations().find((x) => x.customerPhone === '+919000000002')!.latencyMs).toEqual([]);
+
+      const hung = fakeAgent(() => new Promise(() => {}));
+      const reply = hung.agent.chat('+919000000003', 'hi');
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(await reply).toMatch(/took too long/);
+      expect(hung.store.listConversations().find((x) => x.customerPhone === '+919000000003')!.latencyMs).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      errors.mockRestore();
+    }
+  });
+
+  it('serves Prometheus text with counts, failures and reply times, and no names or numbers', async () => {
+    metrics.reset();
+    metrics.count('summary_failed');
+    metrics.request(200);
+    const store = new StoreService();
+    const c = store.createConversation('whatsapp', 'inbound', '+919876543210');
+    c.latencyMs = [800, 1200];
+    const text = api({ ready: true }, store, { activeVoiceSessions: 2 }).prometheus();
+    expect(text).toContain('vanidesk_active_calls 2');
+    expect(text).toContain('vanidesk_failures_total{type="summary_failed"} 1');
+    expect(text).toContain('vanidesk_http_requests_total{class="2xx"} 1');
+    expect(text).toMatch(/vanidesk_conversations\{channel="whatsapp"\} \d+/);
+    expect(text).toContain('vanidesk_reply_latency_ms{kind="whatsapp",stat="avg"}');
+    expect(text).toContain('# TYPE vanidesk_failures_total counter');
+    expect(text).not.toContain('9876543210');
+    expect(text.endsWith('\n')).toBe(true);
+  });
+
+  it('health is ok when Gemini is set up and the data file is writable', () => {
+    const h = api({ ready: true }).health();
+    expect(h).toMatchObject({ ok: true, gemini: true, store: true });
+    expect(h.uptimeSec).toBeGreaterThanOrEqual(0);
+  });
+
+  it('health answers 503 when Gemini is not set up or the data directory is not writable', () => {
+    const status = (fn: () => unknown) => {
+      try {
+        fn();
+      } catch (e: any) {
+        return { code: e.getStatus(), body: e.getResponse() };
+      }
+    };
+    expect(status(() => api({ ready: false }).health())).toMatchObject({ code: 503, body: { ok: false, gemini: false, store: true } });
+
+    const saved = config.dataFile;
+    const blocker = 'dist/test-health-blocker';
+    try {
+      mkdirSync('dist', { recursive: true });
+      writeFileSync(blocker, 'x');
+      const store = new StoreService();
+      config.dataFile = `${blocker}/sub/db.json`;
+      expect(status(() => api({ ready: true }, store).health())).toMatchObject({ code: 503, body: { ok: false, gemini: true, store: false } });
+    } finally {
+      config.dataFile = saved;
+      rmSync(blocker, { force: true });
     }
   });
 });

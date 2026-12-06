@@ -10,13 +10,14 @@ import {
 } from '@google/genai';
 import { Logger } from '@nestjs/common';
 import { config } from '../config';
+import { metrics } from '../metrics';
 import { StoreService } from '../store/store.service';
 import { Conversation } from '../store/types';
 import { nowIso } from '../store/time';
 import { buildSystemPrompt, CallContext, kickoffMessage } from './prompt';
 import { endCallDeclaration, runTool, ToolEffects, toolDeclarations } from './tools';
 import { SummaryService } from './summary.service';
-import { withTimeout } from './timeout';
+import { TimeoutError, withTimeout } from './timeout';
 
 /** Longest we wait for Gemini Live to accept a call. A hung connect would hold a voice line. */
 const LIVE_CONNECT_MS = 10_000;
@@ -102,11 +103,16 @@ export class LiveAgentSession extends EventEmitter {
       },
       callbacks: {
         onmessage: (m) => {
-          this.queue = this.queue.then(() => this.onMessage(m)).catch((e) => this.log.error(e));
+          this.queue = this.queue
+            .then(() => this.onMessage(m))
+            .catch((e) => this.log.error(`Could not handle a Gemini message: conversation=${this.conversation.id} ${e}`, e?.stack));
         },
-        onerror: (e) => this.log.error(`Gemini Live error: ${e?.message ?? e}`),
+        onerror: (e) => {
+          metrics.count('live_error');
+          this.log.error(`Gemini Live error: conversation=${this.conversation.id} ${e?.message ?? e}`);
+        },
         onclose: (e) => {
-          this.log.log(`Gemini Live closed: ${e?.reason ?? ''}`);
+          this.log.log(`Gemini Live closed: conversation=${this.conversation.id} ${e?.reason ?? ''}`);
           void this.end();
         },
       },
@@ -114,6 +120,8 @@ export class LiveAgentSession extends EventEmitter {
     try {
       this.session = await withTimeout(connecting, LIVE_CONNECT_MS, 'Gemini Live connect');
     } catch (e) {
+      metrics.count(e instanceof TimeoutError ? 'live_connect_timeout' : 'live_connect_failed');
+      this.log.error(`Gemini Live connect failed: conversation=${this.conversation.id} ${e}`);
       // If it connects after we gave up, close it so no session is left open.
       connecting.then((late) => late.close()).catch(() => {});
       throw e;
@@ -210,7 +218,7 @@ export class LiveAgentSession extends EventEmitter {
 
     if (m.usageMetadata) this.addUsage(m.usageMetadata);
     if (m.goAway) {
-      this.log.warn(`Server will close soon: ${m.goAway.timeLeft}`);
+      this.log.warn(`Server will close soon: conversation=${this.conversation.id} ${m.goAway.timeLeft}`);
       this.wrapUp();
     }
   }

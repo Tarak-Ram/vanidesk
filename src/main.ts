@@ -11,11 +11,14 @@ import { handleBrowserSocket } from './channels/browser-voice';
 import { handleTwilioSocket } from './channels/twilio-media';
 import { TwilioService } from './channels/twilio.service';
 import { config } from './config';
+import { accessLog } from './http-log';
+import { installProcessHandlers } from './process-handlers';
 import { StoreService } from './store/store.service';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
   app.useBodyParser('urlencoded', { extended: false }); // Twilio webhooks
+  app.use(accessLog);
   app.enableShutdownHooks();
 
   const agent = app.get(AgentService);
@@ -37,6 +40,7 @@ async function bootstrap() {
   });
 
   process.on('SIGTERM', () => store.flush());
+  installProcessHandlers(process, store);
   await app.listen(config.port, '0.0.0.0');
   Logger.log(`VaniDesk running on http://localhost:${config.port}`, 'Bootstrap');
 }

@@ -88,7 +88,10 @@ export interface Conversation {
   toolCalls: { name: string; args: unknown; result: unknown; at: string; ms?: number }[];
   handoff?: { reason: string; urgency: string; at: string; transferred: boolean };
   usage: Usage;
-  /** Voice only: ms from the end of the caller's speech to the first reply audio, one per turn. */
+  /**
+   * One value per turn, in ms. Voice: end of the caller's speech to the first reply audio.
+   * WhatsApp: message received to reply ready (model and tools). Missing on older data.
+   */
   latencyMs?: number[];
   costUsd?: number;
   summary?: ConversationSummary;
