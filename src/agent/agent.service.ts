@@ -19,11 +19,26 @@ interface ChatThread {
 
 const CHAT_IDLE_MS = 30 * 60 * 1000;
 const MAX_HISTORY = 20;
+/** Twilio gives up on the webhook after about 15 s. */
+const CHAT_BUDGET_MS = 12_000;
+
+class ChatTimeout extends Error {
+  message = 'Chat time budget exceeded';
+}
+
+/** Rejects with ChatTimeout if `p` takes longer than `ms`. */
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new ChatTimeout()), ms)));
+  return Promise.race([p, limit]).finally(() => clearTimeout(timer));
+}
 
 @Injectable()
 export class AgentService {
   private readonly log = new Logger(AgentService.name);
   private readonly chats = new Map<string, ChatThread>();
+  /** Last queued chat() per phone, so one customer's messages run one at a time. */
+  private readonly chatQueue = new Map<string, Promise<unknown>>();
   private readonly live = new Set<LiveAgentSession>();
 
   constructor(
@@ -37,6 +52,7 @@ export class AgentService {
 
   /** Start a real-time voice conversation (browser or phone). */
   async startVoice(ctx: CallContext, effects?: ToolEffects): Promise<LiveAgentSession> {
+    if (this.live.size >= config.maxConcurrentCalls) throw new Error('BUSY');
     const s = new LiveAgentSession(this.gemini.client, this.store, this.summaries, ctx, effects);
     this.live.add(s);
     s.once('ended', () => this.live.delete(s));
@@ -56,8 +72,20 @@ export class AgentService {
   /**
    * One WhatsApp message in → one reply out.
    * Uses the cheap text model with function calling (no audio tokens).
+   * Messages from the same phone wait for each other; different phones run in parallel.
    */
-  async chat(customerPhone: string, text: string): Promise<string> {
+  chat(customerPhone: string, text: string): Promise<string> {
+    const previous = this.chatQueue.get(customerPhone) ?? Promise.resolve();
+    const run = previous.catch(() => {}).then(() => this.chatTurn(customerPhone, text));
+    this.chatQueue.set(customerPhone, run);
+    const cleanUp = () => {
+      if (this.chatQueue.get(customerPhone) === run) this.chatQueue.delete(customerPhone);
+    };
+    run.then(cleanUp, cleanUp);
+    return run;
+  }
+
+  private async chatTurn(customerPhone: string, text: string): Promise<string> {
     let thread = this.chats.get(customerPhone);
     if (!thread || Date.now() - thread.lastAt > CHAT_IDLE_MS) {
       if (thread) await this.closeChat(customerPhone, thread);
@@ -67,43 +95,57 @@ export class AgentService {
     thread.lastAt = Date.now();
     const c = thread.conversation;
     c.transcript.push({ role: 'customer', text, at: nowIso() });
+    const before = thread.history.length;
     thread.history.push({ role: 'user', parts: [{ text }] });
 
     const biz = this.store.getBusiness();
     const systemInstruction = buildSystemPrompt(biz, { channel: 'whatsapp', direction: 'inbound', customerPhone });
     let reply = '';
+    const deadline = Date.now() + CHAT_BUDGET_MS;
 
-    for (let step = 0; step < 5; step++) {
-      const res = await this.gemini.textClient.models.generateContent({
-        model: config.gemini.textModel,
-        contents: thread.history,
-        config: {
-          systemInstruction,
-          tools: [{ functionDeclarations: toolDeclarations }],
-          maxOutputTokens: 400,
-        },
-      });
-      c.usage.textInTokens += res.usageMetadata?.promptTokenCount ?? 0;
-      c.usage.textOutTokens += res.usageMetadata?.candidatesTokenCount ?? 0;
+    try {
+      for (let step = 0; step < 5; step++) {
+        const left = deadline - Date.now();
+        if (left <= 0) throw new ChatTimeout();
+        const res = await withTimeout(
+          this.gemini.textClient.models.generateContent({
+            model: config.gemini.textModel,
+            contents: thread.history,
+            config: {
+              systemInstruction,
+              tools: [{ functionDeclarations: toolDeclarations }],
+              maxOutputTokens: 400,
+            },
+          }),
+          left,
+        );
+        c.usage.textInTokens += res.usageMetadata?.promptTokenCount ?? 0;
+        c.usage.textOutTokens += res.usageMetadata?.candidatesTokenCount ?? 0;
 
-      const calls = res.functionCalls ?? [];
-      const modelContent = res.candidates?.[0]?.content;
-      if (modelContent) thread.history.push(modelContent);
-      if (!calls.length) {
-        reply = res.text?.trim() || '';
-        break;
+        const calls = res.functionCalls ?? [];
+        const modelContent = res.candidates?.[0]?.content;
+        if (modelContent) thread.history.push(modelContent);
+        if (!calls.length) {
+          reply = res.text?.trim() || '';
+          break;
+        }
+        const responses = [];
+        for (const fc of calls) {
+          const response = await runTool(fc.name ?? '', (fc.args ?? {}) as Record<string, any>, {
+            store: this.store,
+            conversation: c,
+            channel: 'whatsapp',
+            effects: { onHandoff: () => false },
+          });
+          responses.push({ functionResponse: { id: fc.id, name: fc.name, response } });
+        }
+        thread.history.push({ role: 'user', parts: responses });
       }
-      const responses = [];
-      for (const fc of calls) {
-        const response = await runTool(fc.name ?? '', (fc.args ?? {}) as Record<string, any>, {
-          store: this.store,
-          conversation: c,
-          channel: 'whatsapp',
-          effects: { onHandoff: () => false },
-        });
-        responses.push({ functionResponse: { id: fc.id, name: fc.name, response } });
-      }
-      thread.history.push({ role: 'user', parts: responses });
+    } catch (e) {
+      // Drop this whole turn: a function call left without its response breaks every later message.
+      thread.history.length = before;
+      this.log.error(`WhatsApp reply failed: ${e}`);
+      if (e instanceof ChatTimeout) reply = 'Sorry, that took too long. Please send your message again.';
     }
 
     if (!reply) reply = 'Sorry, I could not process that. Our staff will get back to you shortly.';

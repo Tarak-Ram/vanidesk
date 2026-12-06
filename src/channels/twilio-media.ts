@@ -3,6 +3,7 @@ import { WebSocket, RawData } from 'ws';
 import { AgentService } from '../agent/agent.service';
 import { LiveAgentSession } from '../agent/live-session';
 import { geminiToTwilio, twilioToGemini } from '../audio/codec';
+import { config } from '../config';
 import { StoreService } from '../store/store.service';
 import { TwilioService } from './twilio.service';
 
@@ -32,6 +33,11 @@ export function handleTwilioSocket(ws: WebSocket, agent: AgentService, twilio: T
     switch (msg?.event) {
       case 'start': {
         if (!msg.start) break;
+        if (msg.start.customParameters?.token !== config.streamToken) {
+          log.warn('Rejected a media stream with a missing or wrong token');
+          ws.close(1008);
+          break;
+        }
         streamSid = msg.start.streamSid;
         callSid = msg.start.callSid;
         const p = msg.start.customParameters ?? {};
@@ -68,8 +74,9 @@ export function handleTwilioSocket(ws: WebSocket, agent: AgentService, twilio: T
           });
           session.on('interrupted', () => send({ event: 'clear', streamSid }));
           for (const b of early.splice(0)) session.sendAudio(b);
-        } catch (e) {
-          log.error(`Could not start agent: ${e}`);
+        } catch (e: any) {
+          if (e?.message === 'BUSY') log.warn(`All lines busy, hanging up call ${callSid}`);
+          else log.error(`Could not start agent: ${e}`);
           void twilio.hangUp(callSid);
         }
         break;

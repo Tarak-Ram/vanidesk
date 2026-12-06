@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { randomBytes } from 'crypto';
 
 function num(name: string, fallback: number): number {
   const v = process.env[name];
@@ -46,6 +47,12 @@ export const config = {
   /** Required for dashboard writes (header X-Demo-Pin). Production refuses writes without it. */
   demoPin: process.env.DEMO_PIN || '',
 
+  /** Cost guards for voice: calls at the same time, and the longest one call may run. */
+  maxConcurrentCalls: num('MAX_CONCURRENT_CALLS', 3),
+  maxCallSeconds: num('MAX_CALL_SECONDS', 300),
+  /** Shared secret sent in our TwiML and checked on /ws/twilio. Random per process if not set. */
+  streamToken: process.env.STREAM_TOKEN || randomBytes(16).toString('hex'),
+
   /** Owner / staff phone for human handoff (E.164, e.g. +9198xxxxxxx). */
   handoffPhone: process.env.HANDOFF_PHONE || '',
 
@@ -65,6 +72,8 @@ export const config = {
     usdToInr: num('USD_TO_INR', 85),
     receptionistMonthlyInr: num('RECEPTIONIST_MONTHLY_INR', 18000),
     receptionistCallsPerMonth: num('RECEPTIONIST_CALLS_PER_MONTH', 1500),
+    /** Shifts needed to cover a desk day and night with people. */
+    receptionistShifts24x7: num('RECEPTIONIST_SHIFTS_24X7', 3),
   },
 };
 

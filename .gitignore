@@ -4,3 +4,4 @@ dist
 data/db.json
 
 data/db.backup-*.json
+/audios/

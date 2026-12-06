@@ -1,10 +1,14 @@
 import { FunctionDeclaration, Type } from '@google/genai';
 import { Logger } from '@nestjs/common';
+import { searchKnowledge } from '../store/knowledge';
 import { StoreService } from '../store/store.service';
-import { Channel, Conversation } from '../store/types';
+import { Booking, Channel, Conversation } from '../store/types';
 import { isValidDate, localNow, nowIso } from '../store/time';
 
 const log = new Logger('Tools');
+
+/** For tools that touch an existing booking. Only used to check ownership where there is no caller ID. */
+const ownerPhone = { type: Type.STRING, description: 'Phone number used for the booking. Always pass it if the customer told you.' };
 
 export const toolDeclarations: FunctionDeclaration[] = [
   {
@@ -37,10 +41,10 @@ export const toolDeclarations: FunctionDeclaration[] = [
   },
   {
     name: 'find_booking',
-    description: "Find the customer's upcoming bookings by phone or name.",
+    description: "Find the customer's own upcoming bookings by their phone number.",
     parameters: {
       type: Type.OBJECT,
-      properties: { phone: { type: Type.STRING }, name: { type: Type.STRING } },
+      properties: { phone: ownerPhone },
     },
   },
   {
@@ -52,6 +56,7 @@ export const toolDeclarations: FunctionDeclaration[] = [
         booking_id: { type: Type.STRING },
         date: { type: Type.STRING, description: 'YYYY-MM-DD' },
         time: { type: Type.STRING, description: 'HH:mm' },
+        phone: ownerPhone,
       },
       required: ['booking_id', 'date', 'time'],
     },
@@ -61,7 +66,7 @@ export const toolDeclarations: FunctionDeclaration[] = [
     description: 'Cancel an existing booking.',
     parameters: {
       type: Type.OBJECT,
-      properties: { booking_id: { type: Type.STRING } },
+      properties: { booking_id: { type: Type.STRING }, phone: ownerPhone },
       required: ['booking_id'],
     },
   },
@@ -76,6 +81,16 @@ export const toolDeclarations: FunctionDeclaration[] = [
         message: { type: Type.STRING },
       },
       required: ['message'],
+    },
+  },
+  {
+    name: 'search_knowledge',
+    description:
+      'Look up clinic information (aftercare, insurance, prices, doctors, directions, emergencies). Call it before answering any question not fully covered by the FAQs.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: { query: { type: Type.STRING, description: 'What to look up, as English keywords' } },
+      required: ['query'],
     },
   },
   {
@@ -148,30 +163,43 @@ export async function runTool(
         return { ok: true, booking_id: b.id, service: b.service, date: b.date, time: b.time };
       }
       case 'find_booking': {
-        const phone = cleanPhone(args.phone) ?? cleanPhone(conversation.customerPhone);
+        // Search by number only. With caller ID, only the caller's own; the browser has none, so it asks.
+        const browser = ctx.channel === 'browser';
+        const phone = cleanPhone(browser ? args.phone : conversation.customerPhone);
+        if (browser && !phone) return { error: 'Ask for the phone number used for the booking.' };
         const today = localNow().date;
         const found = store
-          .findBookings({ phone, name: args.name })
+          .findBookings({ phone })
           .filter((b) => b.date >= today)
           .map((b) => ({ booking_id: b.id, name: b.customerName, service: b.service, date: b.date, time: b.time }));
         return found.length ? { bookings: found } : { bookings: [], note: 'No upcoming bookings found.' };
       }
       case 'reschedule_appointment': {
         const b = store.getBooking(String(args.booking_id));
-        if (!b || b.status === 'cancelled') return { error: 'Booking not found.' };
+        // Same answer for "not yours" and "does not exist", so we reveal nothing.
+        if (!b || b.status === 'cancelled' || !ownsBooking(b, conversation, args.phone)) return { error: 'Booking not found.' };
+        const date = String(args.date);
+        const time = String(args.time);
+        if (!isValidDate(date)) return { error: 'Invalid date. Use YYYY-MM-DD.' };
+        if (!/^\d{2}:\d{2}$/.test(time)) return { error: 'Invalid time. Use HH:mm.' };
         const svc = findService(biz.services, b.service);
         // Free the old slot while checking, so moving within the same day works.
         const old = { date: b.date, time: b.time };
+        const status = b.status;
+        let ok = false;
         b.status = 'cancelled';
-        const ok = store.availableSlots(String(args.date), svc?.durationMin).includes(String(args.time));
-        b.status = 'booked';
-        if (!ok) return { error: 'That time is not free.', free_times: store.availableSlots(String(args.date), svc?.durationMin) };
-        store.updateBooking(b.id, { date: String(args.date), time: String(args.time), status: 'rescheduled' });
-        return { ok: true, booking_id: b.id, from: old, to: { date: args.date, time: args.time } };
+        try {
+          ok = store.availableSlots(date, svc?.durationMin).includes(time);
+        } finally {
+          b.status = status;
+        }
+        if (!ok) return { error: 'That time is not free.', free_times: store.availableSlots(date, svc?.durationMin) };
+        store.updateBooking(b.id, { date, time, status: 'rescheduled' });
+        return { ok: true, booking_id: b.id, from: old, to: { date, time } };
       }
       case 'cancel_appointment': {
         const b = store.getBooking(String(args.booking_id));
-        if (!b || b.status === 'cancelled') return { error: 'Booking not found.' };
+        if (!b || b.status === 'cancelled' || !ownsBooking(b, conversation, args.phone)) return { error: 'Booking not found.' };
         store.updateBooking(b.id, { status: 'cancelled' });
         return { ok: true, booking_id: b.id };
       }
@@ -186,6 +214,10 @@ export async function runTool(
           conversationId: conversation.id,
         });
         return { ok: true, reference: f.id, note: 'Staff will call back during working hours.' };
+      }
+      case 'search_knowledge': {
+        const results = searchKnowledge(biz.knowledge ?? [], String(args.query ?? ''));
+        return results.length ? { results } : { results: [], note: 'Nothing found. Say you will check with staff and offer take_message.' };
       }
       case 'transfer_to_human': {
         const reason = String(args.reason ?? 'Customer asked for a person');
@@ -233,6 +265,14 @@ function findService<T extends { name: string }>(services: T[], q?: string): T |
   const best = Math.max(0, ...scored.map((x) => x.score));
   const top = scored.filter((x) => x.score === best);
   return best > 0 && top.length === 1 ? top[0].s : undefined;
+}
+
+/** A customer may only change a booking under their own number. The browser has no caller ID, so they give it. */
+function ownsBooking(b: Booking, conversation: Conversation, argsPhone?: string): boolean {
+  const owner = cleanPhone(b.phone);
+  if (!owner) return false;
+  if (owner === cleanPhone(conversation.customerPhone)) return true;
+  return conversation.channel === 'browser' && owner === cleanPhone(argsPhone);
 }
 
 function cleanPhone(p?: string): string | undefined {

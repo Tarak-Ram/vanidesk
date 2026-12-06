@@ -15,6 +15,7 @@ import {
 } from '@nestjs/common';
 import { AgentService } from '../agent/agent.service';
 import { economicsReport } from '../agent/economics';
+import { insights } from '../agent/insights';
 import { toolStats } from '../agent/tool-stats';
 import { GeminiService } from '../agent/gemini.service';
 import { TwilioService } from '../channels/twilio.service';
@@ -22,12 +23,13 @@ import { config } from '../config';
 import { StoreService } from '../store/store.service';
 import { BusinessProfile } from '../store/types';
 
-/** Reads stay open for the demo; every write needs the owner PIN. */
+/** Reads stay open for the demo, except full transcripts; those and every write need the owner PIN. */
 @Injectable()
 class WritePinGuard implements CanActivate {
   canActivate(ctx: ExecutionContext) {
     const req = ctx.switchToHttp().getRequest();
-    if (req.method === 'GET') return true;
+    // Match on the handler, not the URL: routes also match other letter cases and a trailing slash.
+    if (req.method === 'GET' && ctx.getHandler() !== ApiController.prototype.conversation) return true;
     const ok = config.demoPin ? req.headers['x-demo-pin'] === config.demoPin : process.env.NODE_ENV !== 'production';
     if (!ok) throw new UnauthorizedException('Owner PIN needed');
     return true;
@@ -84,6 +86,11 @@ export class ApiController {
     if (!b?.name || !Array.isArray(b.services) || !Array.isArray(b.faqs) || typeof b.hours !== 'object') {
       throw new BadRequestException('name, hours, services and faqs are required');
     }
+    const kb = b.knowledge;
+    const entryOk = (e: any) => typeof e?.title === 'string' && typeof e?.text === 'string' && e.text.length <= 2000;
+    if (kb !== undefined && !(Array.isArray(kb) && kb.length <= 30 && kb.every(entryOk))) {
+      throw new BadRequestException('knowledge: at most 30 entries, each with a title and up to 2000 characters of text');
+    }
     this.store.setBusiness(b);
     return { ok: true };
   }
@@ -128,6 +135,12 @@ export class ApiController {
   @Get('economics')
   economics() {
     return economicsReport(this.store.listConversations());
+  }
+
+  /** Recurring themes. Counts only, so it is open like the economics report. */
+  @Get('insights')
+  insights() {
+    return insights(this.store.listConversations(), this.store.listFollowUps());
   }
 
   /** Start an outbound call, e.g. an appointment reminder. */

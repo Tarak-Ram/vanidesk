@@ -27,6 +27,7 @@ export class TwilioService {
     for (const [name, value] of Object.entries(params)) {
       if (value) stream.parameter({ name, value });
     }
+    stream.parameter({ name: 'token', value: config.streamToken });
     return r.toString();
   }
 

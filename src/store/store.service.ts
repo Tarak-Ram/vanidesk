@@ -25,7 +25,12 @@ export class StoreService {
     const file = config.dataFile;
     if (existsSync(file)) {
       try {
-        return JSON.parse(readFileSync(file, 'utf8')) as Db;
+        const db = JSON.parse(readFileSync(file, 'utf8')) as Db;
+        if (fillMissingBusinessFields(db.business)) {
+          this.log.log('Added fields missing from the saved business profile.');
+          this.persist();
+        }
+        return db;
       } catch (e) {
         this.log.error(`Could not read ${file}, starting fresh: ${e}`);
       }
@@ -112,7 +117,8 @@ export class StoreService {
       startedAt: nowIso(),
       transcript: [],
       toolCalls: [],
-      usage: { audioInTokens: 0, audioOutTokens: 0, textInTokens: 0, textOutTokens: 0 },
+      latencyMs: [],
+      usage: { audioInTokens: 0, audioOutTokens: 0, textInTokens: 0, textOutTokens: 0, summaryInTokens: 0, summaryOutTokens: 0 },
     };
     this.db.conversations.push(c);
     this.persist();
@@ -152,6 +158,24 @@ export class StoreService {
     }
     return f;
   }
+}
+
+/**
+ * Old db files lack fields added later (for example "knowledge"). Fill only what is
+ * missing from the demo profile and never overwrite a value the owner already has.
+ * Returns true if anything was added.
+ */
+function fillMissingBusinessFields(business: BusinessProfile): boolean {
+  const target = business as unknown as Record<string, unknown>;
+  let changed = false;
+  for (const key of Object.keys(defaultBusiness) as (keyof BusinessProfile)[]) {
+    const missing = key === 'knowledge' ? !Array.isArray(business.knowledge) : target[key] == null;
+    if (missing) {
+      target[key] = structuredClone(defaultBusiness[key]);
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 function shortId() {

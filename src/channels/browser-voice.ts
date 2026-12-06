@@ -36,13 +36,19 @@ export function handleBrowserSocket(ws: WebSocket, agent: AgentService) {
       session.on('transcript', (t) => send({ type: 'transcript', ...t }));
       session.on('tool', (t) => send({ type: 'tool', ...t }));
       session.on('handoff', (h) => send({ type: 'handoff', ...h }));
+      session.on('latency', (l) => send({ type: 'latency', ...l }));
       session.on('ended', (c) => {
         send({ type: 'ended', conversationId: c.id });
         session = undefined;
       });
     } catch (e: any) {
-      log.error(e);
-      send({ type: 'error', message: e?.message ?? String(e) });
+      if (e?.message === 'BUSY') {
+        log.warn('All lines busy, browser call refused');
+        send({ type: 'error', message: 'All lines are busy, please try again in a minute.' });
+      } else {
+        log.error(e);
+        send({ type: 'error', message: e?.message ?? String(e) });
+      }
       session = undefined;
     } finally {
       starting = false;

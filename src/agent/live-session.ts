@@ -17,6 +17,18 @@ import { buildSystemPrompt, CallContext, kickoffMessage } from './prompt';
 import { endCallDeclaration, runTool, ToolEffects, toolDeclarations } from './tools';
 import { SummaryService } from './summary.service';
 
+/** A frame louder than this (RMS of PCM16) counts as the caller speaking. Raise it on noisy lines. */
+const SPEECH_RMS = 500;
+/** A longer gap than this is not a reply to what the caller said. */
+const MAX_LATENCY_MS = 15_000;
+
+function rms(pcm: Buffer): number {
+  const n = pcm.length >> 1;
+  let sum = 0;
+  for (let i = 0; i < n; i++) sum += pcm.readInt16LE(i * 2) ** 2;
+  return n ? Math.sqrt(sum / n) : 0;
+}
+
 /**
  * One live voice conversation with Gemini.
  *
@@ -25,6 +37,7 @@ import { SummaryService } from './summary.service';
  *  - 'interrupted'  ()                          → caller barged in: drop any queued audio NOW
  *  - 'transcript'   ({role, text})              → live captions for the UI
  *  - 'handoff'      ({reason, urgency})
+ *  - 'latency'      ({ms, afterTool})           → end of caller speech to first reply audio
  *  - 'ended'        (Conversation)
  */
 export class LiveAgentSession extends EventEmitter {
@@ -35,6 +48,16 @@ export class LiveAgentSession extends EventEmitter {
   private pending = { customer: '', agent: '' };
   /** When the audio sent so far will have finished playing (ms since epoch). */
   private playsUntil = 0;
+  private limitTimer?: NodeJS.Timeout;
+  private wrappingUp = false;
+  /** Server messages are handled one at a time, in arrival order. */
+  private queue: Promise<unknown> = Promise.resolve();
+  // Latency tracking.
+  private lastSpeechAt = 0;
+  private awaitingReply = false;
+  private toolSinceSpeech = false;
+  /** True while a reply is arriving, so only its first audio chunk is timed. */
+  private replying = false;
 
   constructor(
     private readonly ai: GoogleGenAI,
@@ -75,7 +98,9 @@ export class LiveAgentSession extends EventEmitter {
         contextWindowCompression: { slidingWindow: {} },
       },
       callbacks: {
-        onmessage: (m) => this.onMessage(m).catch((e) => this.log.error(e)),
+        onmessage: (m) => {
+          this.queue = this.queue.then(() => this.onMessage(m)).catch((e) => this.log.error(e));
+        },
         onerror: (e) => this.log.error(`Gemini Live error: ${e?.message ?? e}`),
         onclose: (e) => {
           this.log.log(`Gemini Live closed: ${e?.reason ?? ''}`);
@@ -85,11 +110,17 @@ export class LiveAgentSession extends EventEmitter {
     });
     this.addLine('system', `Call started (${this.ctx.channel}, ${this.ctx.direction})`);
     this.session.sendRealtimeInput({ text: kickoffMessage(biz, this.ctx) });
+    if (!this.closed) this.limitTimer = setTimeout(() => this.wrapUp(), config.maxCallSeconds * 1000);
   }
 
   /** Feed caller audio: PCM16 mono 16 kHz. */
   sendAudio(pcm16k: Buffer) {
     if (this.closed || !this.session) return;
+    if (rms(pcm16k) > SPEECH_RMS) {
+      this.lastSpeechAt = Date.now();
+      this.awaitingReply = true;
+      this.toolSinceSpeech = false;
+    }
     this.session.sendRealtimeInput({ audio: { data: pcm16k.toString('base64'), mimeType: 'audio/pcm;rate=16000' } });
   }
 
@@ -97,6 +128,7 @@ export class LiveAgentSession extends EventEmitter {
   sendText(text: string) {
     if (this.closed || !this.session) return;
     this.addLine('customer', text);
+    this.awaitingReply = false; // typed turns have no speech to time
     this.session.sendRealtimeInput({ text });
   }
 
@@ -105,10 +137,16 @@ export class LiveAgentSession extends EventEmitter {
     if (sc?.interrupted) {
       this.flush('agent', ' …[interrupted]');
       this.playsUntil = 0;
+      this.awaitingReply = false;
+      this.replying = false;
       this.emit('interrupted');
     }
     for (const part of sc?.modelTurn?.parts ?? []) {
       if (part.inlineData?.data && part.inlineData.mimeType?.startsWith('audio/')) {
+        if (!this.replying) {
+          this.replying = true;
+          this.recordLatency();
+        }
         const pcm = Buffer.from(part.inlineData.data, 'base64');
         this.playsUntil = Math.max(Date.now(), this.playsUntil) + pcm.length / 48; // 24 kHz PCM16 = 48 bytes/ms
         this.emit('audio', pcm);
@@ -125,16 +163,20 @@ export class LiveAgentSession extends EventEmitter {
       this.emit('transcript', { role: 'agent', text: sc.outputTranscription.text, partial: true });
     }
     if (sc?.turnComplete) {
+      this.replying = false;
       this.flush('customer');
       this.flush('agent');
     }
 
     if (m.toolCall?.functionCalls?.length) {
+      this.toolSinceSpeech = true;
       this.flush('customer');
       const responses = [];
       for (const fc of m.toolCall.functionCalls) {
         const name = fc.name ?? '';
-        this.emit('tool', { name, args: fc.args });
+        // A knowledge lookup is announced after it runs, so the UI can name its sources.
+        const lookup = name === 'search_knowledge';
+        if (!lookup) this.emit('tool', { name, args: fc.args });
         const response = await runTool(name, (fc.args ?? {}) as Record<string, any>, {
           store: this.store,
           conversation: this.conversation,
@@ -147,13 +189,41 @@ export class LiveAgentSession extends EventEmitter {
             onEndCall: () => this.hangUpAfterPlayback(Date.now() + 15_000),
           },
         });
+        if (lookup) {
+          const titles = ((response.results ?? []) as { title: string }[]).map((r) => r.title);
+          this.emit('tool', { name, args: fc.args, titles });
+        }
         responses.push({ id: fc.id, name, response });
       }
       if (!this.closed) this.session?.sendToolResponse({ functionResponses: responses });
     }
 
     if (m.usageMetadata) this.addUsage(m.usageMetadata);
-    if (m.goAway) this.log.warn(`Server will close soon: ${m.goAway.timeLeft}`);
+    if (m.goAway) {
+      this.log.warn(`Server will close soon: ${m.goAway.timeLeft}`);
+      this.wrapUp();
+    }
+  }
+
+  /** Called on the first audio of a reply. Measured on the server, so network delay is not included. */
+  private recordLatency() {
+    if (!this.awaitingReply) return;
+    this.awaitingReply = false;
+    const ms = Date.now() - this.lastSpeechAt;
+    if (ms < 0 || ms > MAX_LATENCY_MS) return;
+    (this.conversation.latencyMs ??= []).push(ms);
+    this.store.saveConversation(this.conversation);
+    this.emit('latency', { ms, afterTool: this.toolSinceSpeech });
+  }
+
+  /** Time limit or server shutting down: ask for a goodbye, then hang up. Runs once. */
+  private wrapUp() {
+    if (this.closed || this.wrappingUp) return;
+    this.wrappingUp = true;
+    this.session?.sendRealtimeInput({ text: 'Time limit reached: say a polite goodbye now.' });
+    const deadline = Date.now() + 10_000;
+    // Wait for the goodbye audio to start; with nothing queued the hang up would be immediate.
+    setTimeout(() => this.hangUpAfterPlayback(deadline), 3000);
   }
 
   /** Lets the goodbye finish playing before hanging up. Stops waiting at `deadline`. */
@@ -197,6 +267,7 @@ export class LiveAgentSession extends EventEmitter {
   async end() {
     if (this.closed) return;
     this.closed = true;
+    clearTimeout(this.limitTimer);
     this.flush('customer');
     this.flush('agent');
     try {

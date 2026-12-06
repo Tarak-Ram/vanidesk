@@ -21,6 +21,7 @@
   <button data-tab="talk" class="active">Talk</button>
   <button data-tab="bookings">Bookings</button>
   <button data-tab="conversations">Conversations</button>
+  <button data-tab="insights">Insights</button>
   <button data-tab="followups">Follow-ups <span id="fuCount" class="pill hidden"></span></button>
   <button data-tab="economics">Economics</button>
   <button data-tab="setup">Setup</button>
@@ -50,6 +51,7 @@
       </div>
       <div class="transcript-card">
         <h3 class="card-title">Live transcript</h3>
+        <div id="latency" class="latency hidden"><span id="latencyLast" class="badge"></span><span id="latencyAvg" class="note"></span></div>
         <div id="handoffBanner" class="banner hidden"></div>
         <div id="transcript" class="transcript"><p class="empty">The live transcript appears here.</p></div>
       </div>
@@ -69,6 +71,15 @@
       <div id="conversations" class="list"></div>
       <div id="conversationDetail" class="detail"><p class="empty">Select a conversation.</p></div>
     </div>
+  </section>
+
+  <!-- INSIGHTS -->
+  <section id="tab-insights" class="tab">
+    <div class="toolbar">
+      <div><h2>Insights</h2><p class="sub-title">Recurring themes across all conversations.</p></div>
+      <button class="ghost" data-refresh>Refresh</button>
+    </div>
+    <div id="insights"></div>
   </section>
 
   <!-- FOLLOW-UPS -->

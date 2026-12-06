@@ -45,6 +45,8 @@ nav button.active { background: #fff; color: var(--brand-dark); font-weight: 600
 .badge { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: var(--neutral); color: var(--muted); }
 .badge.on { background: #c9f0e4; color: #0a4f45; }
 .badge.off { background: #fbe4e1; color: var(--danger); }
+.badge.warn { background: #fff4e5; color: #8a4b0f; }
+.latency { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; font-variant-numeric: tabular-nums; }
 
 main { width: 100%; max-width: 1200px; margin: 0 auto; padding: 28px 32px; }
 .tab { display: none; }
@@ -86,6 +88,11 @@ main { width: 100%; max-width: 1200px; margin: 0 auto; padding: 28px 32px; }
 .tag { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--neutral); color: var(--muted); white-space: nowrap; }
 .tag.booked, .tag.rescheduled { background: var(--brand-soft); color: var(--brand); }
 .tag.cancelled, .tag.high { background: #fbe4e1; color: var(--danger); }
+.tag.needs-staff { background: #fff4e5; color: #8a4b0f; }
+.tags { display: flex; gap: 6px; align-items: center; }
+.dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: #9aa9ad; }
+.dot.positive { background: var(--ok); }
+.dot.negative { background: var(--danger); }
 .split { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 16px; }
 .detail .transcript { max-height: none; }
 .kv { display: grid; grid-template-columns: 120px 1fr; gap: 4px 10px; font-size: 14px; margin: 10px 0 16px; }
@@ -93,6 +100,10 @@ main { width: 100%; max-width: 1200px; margin: 0 auto; padding: 28px 32px; }
 .kv dd { margin: 0; }
 
 /* Economics */
+.card.headline { background: var(--brand-soft); border-color: var(--brand); margin-bottom: 20px; }
+.card.headline h2 { color: var(--brand-dark); line-height: 1.35; }
+.card.headline p { margin: 8px 0 0; }
+.section-title { font-size: 16px; margin-bottom: 10px; }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 16px; }
 .stat { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; box-shadow: var(--shadow); }
 .stat .label { color: var(--muted); font-size: 13px; }
@@ -104,6 +115,10 @@ main { width: 100%; max-width: 1200px; margin: 0 auto; padding: 28px 32px; }
 .bar .fill { height: 100%; border-radius: 7px; }
 .note { color: var(--muted); font-size: 13px; }
 
+/* Insights */
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 12px; }
+.cap { text-transform: capitalize; }
+
 /* Setup */
 .biz-form { display: grid; gap: 16px; }
 .biz-form fieldset { border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); padding: 18px; display: grid; gap: 10px; min-width: 0; }
@@ -112,6 +127,8 @@ main { width: 100%; max-width: 1200px; margin: 0 auto; padding: 28px 32px; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .line-row { display: grid; grid-template-columns: 1fr 2fr auto; gap: 6px; }
 .line-row.svc { grid-template-columns: 2fr 1fr 1fr auto; }
+.kb-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.kb-row textarea { grid-column: 1 / -1; resize: vertical; }
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 14px; z-index: 10; }
 
 /* Tablets and small laptops: stack the two-column screens */

@@ -3,6 +3,11 @@ export interface Faq {
   a: string;
 }
 
+export interface KnowledgeEntry {
+  title: string;
+  text: string;
+}
+
 export interface Service {
   name: string;
   durationMin: number;
@@ -22,6 +27,8 @@ export interface BusinessProfile {
   greeting: string;
   /** Extra rules the owner wants the agent to follow. */
   policies: string[];
+  /** Longer reference text, searched on demand so it does not sit in every prompt. */
+  knowledge?: KnowledgeEntry[];
 }
 
 export type BookingStatus = 'booked' | 'rescheduled' | 'cancelled';
@@ -53,6 +60,9 @@ export interface Usage {
   audioOutTokens: number;
   textInTokens: number;
   textOutTokens: number;
+  /** Post-call summary, on the text model. Missing in data saved before these fields existed. */
+  summaryInTokens?: number;
+  summaryOutTokens?: number;
 }
 
 export interface ConversationSummary {
@@ -61,6 +71,9 @@ export interface ConversationSummary {
   outcome: string;
   language: string;
   followUpNeeded: boolean;
+  // Missing on summaries saved before these fields existed.
+  sentiment?: 'positive' | 'neutral' | 'negative';
+  resolved?: boolean;
 }
 
 export interface Conversation {
@@ -75,6 +88,8 @@ export interface Conversation {
   toolCalls: { name: string; args: unknown; result: unknown; at: string; ms?: number }[];
   handoff?: { reason: string; urgency: string; at: string; transferred: boolean };
   usage: Usage;
+  /** Voice only: ms from the end of the caller's speech to the first reply audio, one per turn. */
+  latencyMs?: number[];
   costUsd?: number;
   summary?: ConversationSummary;
 }

@@ -40,18 +40,24 @@ export class SummaryService {
           type: Type.OBJECT,
           properties: {
             summary: { type: Type.STRING, description: '1-2 sentences' },
-            intent: { type: Type.STRING, description: 'e.g. booking, enquiry, reschedule, complaint' },
+            intent: { type: Type.STRING, description: 'one or two words, e.g. booking, enquiry, reschedule, complaint; never names or numbers' },
             outcome: { type: Type.STRING, description: 'what was done' },
             language: { type: Type.STRING },
             followUpNeeded: { type: Type.BOOLEAN },
+            sentiment: { type: Type.STRING, enum: ['positive', 'neutral', 'negative'], description: "the customer's mood" },
+            resolved: {
+              type: Type.BOOLEAN,
+              description:
+                "true if the customer's request was completed without needing staff (booking made, question answered); false if it was handed off, needs a call-back or was left unfinished",
+            },
           },
-          required: ['summary', 'intent', 'outcome', 'language', 'followUpNeeded'],
+          required: ['summary', 'intent', 'outcome', 'language', 'followUpNeeded', 'sentiment', 'resolved'],
         },
       },
     });
     const u = res.usageMetadata;
-    c.usage.textInTokens += u?.promptTokenCount ?? 0;
-    c.usage.textOutTokens += u?.candidatesTokenCount ?? 0;
+    c.usage.summaryInTokens = (c.usage.summaryInTokens ?? 0) + (u?.promptTokenCount ?? 0);
+    c.usage.summaryOutTokens = (c.usage.summaryOutTokens ?? 0) + (u?.candidatesTokenCount ?? 0);
     return JSON.parse(res.text ?? '{}') as ConversationSummary;
   }
 }

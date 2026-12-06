@@ -4,14 +4,17 @@ vi.hoisted(() => {
   process.env.DATA_FILE = 'dist/test-db.json';
 });
 
-import { rmSync } from 'fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { geminiToTwilio, mulawToPcm16, pcm16ToMulaw, resample, twilioToGemini } from '../src/audio/codec';
 import { freeSlots } from '../src/store/time';
 import { defaultBusiness } from '../src/store/default-business';
 import { StoreService } from '../src/store/store.service';
 import { runTool } from '../src/agent/tools';
-import { economicsReport, estimateCostUsd } from '../src/agent/economics';
-import { buildSystemPrompt } from '../src/agent/prompt';
+import { searchKnowledge } from '../src/store/knowledge';
+import { insights } from '../src/agent/insights';
+import { economicsReport, estimateCostUsd, latencyStats } from '../src/agent/economics';
+import { buildSystemPrompt, kickoffMessage } from '../src/agent/prompt';
+import { AgentService } from '../src/agent/agent.service';
 import { config } from '../src/config';
 
 beforeAll(() => rmSync('dist/test-db.json', { force: true }));
@@ -109,6 +112,290 @@ describe('tools', () => {
   });
 });
 
+describe('booking ownership', () => {
+  const store = new StoreService();
+  const as = (channel: 'phone' | 'whatsapp' | 'browser', phone?: string) => ({
+    store,
+    channel,
+    conversation: store.createConversation(channel, 'inbound', phone),
+  });
+  const day = new Date(Date.now() + 21 * 86400e3);
+  while (day.getUTCDay() !== 3) day.setUTCDate(day.getUTCDate() + 1);
+  const date = day.toISOString().slice(0, 10);
+  const booking = store.createBooking({ customerName: 'Meena', phone: '9000000001', service: 'Consultation', date, time: '10:00', source: 'phone' });
+  const move = { booking_id: booking.id, date, time: '17:00' };
+
+  it('hides a booking from a different caller', async () => {
+    for (const channel of ['phone', 'whatsapp'] as const) {
+      const other = as(channel, '+919000000002');
+      const found: any = await runTool('find_booking', { name: 'Meena', phone: '9000000001' }, other);
+      expect(found.bookings).toEqual([]);
+      expect(await runTool('reschedule_appointment', { ...move, phone: '9000000001' }, other)).toEqual({ error: 'Booking not found.' });
+      expect(await runTool('cancel_appointment', { booking_id: booking.id, phone: '9000000001' }, other)).toEqual({ error: 'Booking not found.' });
+    }
+    expect(store.getBooking(booking.id)).toMatchObject({ time: '10:00', status: 'booked' });
+  });
+
+  it('needs the right phone number in the browser', async () => {
+    const web = as('browser');
+    expect(((await runTool('find_booking', { name: 'Meena' }, web)) as any).error).toMatch(/phone number/);
+    expect(((await runTool('find_booking', { phone: '9000000002' }, web)) as any).bookings).toEqual([]);
+    expect(await runTool('cancel_appointment', { booking_id: booking.id }, web)).toEqual({ error: 'Booking not found.' });
+    expect(await runTool('reschedule_appointment', { ...move, phone: '9000000002' }, web)).toEqual({ error: 'Booking not found.' });
+    expect(((await runTool('find_booking', { phone: '9000000001' }, web)) as any).bookings[0].booking_id).toBe(booking.id);
+  });
+
+  it('lets the owner find, reschedule and cancel; bad input changes nothing', async () => {
+    const owner = as('whatsapp', '+919000000001');
+    expect(((await runTool('find_booking', {}, owner)) as any).bookings[0].booking_id).toBe(booking.id);
+    expect(((await runTool('reschedule_appointment', { ...move, date: 'tomorrow' }, owner)) as any).error).toMatch(/Invalid date/);
+    expect(((await runTool('reschedule_appointment', { ...move, time: '5pm' }, owner)) as any).error).toMatch(/Invalid time/);
+    expect(((await runTool('reschedule_appointment', move, owner)) as any).ok).toBe(true);
+    expect(((await runTool('reschedule_appointment', { ...move, time: '03:00' }, owner)) as any).error).toMatch(/not free/);
+    expect(store.getBooking(booking.id)?.status).toBe('rescheduled');
+    expect(((await runTool('cancel_appointment', { booking_id: booking.id, phone: '9000000001' }, as('browser'))) as any).ok).toBe(true);
+  });
+});
+
+/** AgentService wired to fakes: no network, no summaries. */
+function fakeAgent(generateContent: (req: any) => Promise<any> = async () => ({ text: 'ok' })) {
+  const sent: any[] = [];
+  const connect = vi.fn(async (_params?: any) => ({
+    sendRealtimeInput: (m: any) => sent.push(m),
+    sendToolResponse: () => {},
+    close: () => {},
+  }));
+  const gemini = { client: { live: { connect } }, textClient: { models: { generateContent } } };
+  const agent = new AgentService(gemini as any, new StoreService(), { finalize: async () => {} } as any);
+  return { agent, connect, sent };
+}
+
+describe('voice limits', () => {
+  it('refuses a new call with BUSY when all lines are in use', async () => {
+    const max = config.maxConcurrentCalls;
+    config.maxConcurrentCalls = 1;
+    try {
+      const { agent, connect } = fakeAgent();
+      const ctx = { channel: 'browser' as const, direction: 'inbound' as const };
+      const first = await agent.startVoice(ctx);
+      await expect(agent.startVoice(ctx)).rejects.toThrow('BUSY');
+      expect(connect).toHaveBeenCalledTimes(1);
+      await first.end();
+      await (await agent.startVoice(ctx)).end();
+    } finally {
+      config.maxConcurrentCalls = max;
+    }
+  });
+
+  it('says goodbye at the time limit and only then hangs up', async () => {
+    vi.useFakeTimers();
+    try {
+      const { agent, sent } = fakeAgent();
+      const onEndCall = vi.fn();
+      await agent.startVoice({ channel: 'phone', direction: 'inbound' }, { onEndCall });
+      await vi.advanceTimersByTimeAsync(config.maxCallSeconds * 1000);
+      expect(sent.at(-1).text).toMatch(/goodbye/);
+      expect(onEndCall).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(onEndCall).toHaveBeenCalledOnce();
+      expect(agent.activeVoiceSessions).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('response latency', () => {
+  it('gives the average and 90th percentile', () => {
+    expect(latencyStats([])).toEqual({ avgMs: null, p90Ms: null });
+    expect(latencyStats([1000, 100, 200, 300, 400, 500, 600, 700, 800, 900])).toEqual({ avgMs: 550, p90Ms: 900 });
+  });
+
+  it('times the end of speech to the first reply audio and ignores out-of-range values', async () => {
+    vi.useFakeTimers();
+    try {
+      const { agent, connect } = fakeAgent();
+      const s = await agent.startVoice({ channel: 'browser', direction: 'inbound' });
+      const events: any[] = [];
+      s.on('latency', (e) => events.push(e));
+      const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+      const server = async (m: any) => {
+        connect.mock.calls[0][0].callbacks.onmessage(m);
+        await wait(0);
+      };
+      const speak = (level: number) => s.sendAudio(Buffer.from(new Int16Array(160).fill(level).buffer));
+      const audio = { serverContent: { modelTurn: { parts: [{ inlineData: { data: 'AAAA', mimeType: 'audio/pcm' } }] } } };
+      const done = { serverContent: { turnComplete: true } };
+
+      speak(3000);
+      await wait(640);
+      speak(100); // quiet: not speech
+      await server(audio);
+      speak(3000); // noise while the reply is still arriving
+      await server(audio);
+      expect(events).toEqual([{ ms: 640, afterTool: false }]);
+      await server(done);
+
+      speak(3000);
+      await wait(20_000); // too long to be a reply
+      await server(audio);
+      await server(done);
+
+      speak(3000);
+      await server({ serverContent: { interrupted: true } });
+      await server(audio);
+      await server(done);
+
+      speak(3000);
+      await server({ toolCall: { functionCalls: [{ id: '1', name: 'check_availability', args: { date: '2027-01-06' } }] } });
+      await wait(900);
+      await server(audio);
+
+      expect(events.at(-1)).toEqual({ ms: 900, afterTool: true });
+      expect(s.conversation.latencyMs).toEqual([640, 900]);
+      await s.end();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+const tick = () => new Promise((r) => setTimeout(r, 10));
+
+describe('whatsapp chat', () => {
+  it('runs messages from one phone in order, other phones in parallel', async () => {
+    const started: string[] = [];
+    const release: Record<string, () => void> = {};
+    const { agent } = fakeAgent((req) => {
+      const text = req.contents.findLast((c: any) => c.role === 'user').parts[0].text;
+      started.push(text);
+      return new Promise((r) => (release[text] = () => r({ text: `re: ${text}` })));
+    });
+
+    const a1 = agent.chat('+911111111111', 'a1');
+    const a2 = agent.chat('+911111111111', 'a2');
+    const b1 = agent.chat('+912222222222', 'b1');
+    await tick();
+    expect(started).toEqual(['a1', 'b1']);
+
+    release.a1();
+    expect(await a1).toBe('re: a1');
+    await tick();
+    expect(started).toEqual(['a1', 'b1', 'a2']);
+
+    release.a2();
+    release.b1();
+    expect(await Promise.all([a2, b1])).toEqual(['re: a2', 're: b1']);
+    await tick();
+    expect((agent as any).chatQueue.size).toBe(0);
+  });
+
+  const toolCall = {
+    functionCalls: [{ id: '1', name: 'check_availability', args: { date: '2027-01-06' } }],
+    candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'check_availability' } }] } }],
+  };
+
+  it('rolls history back when the model fails mid-loop', async () => {
+    const replies = [async () => ({ text: 'hello' }), async () => toolCall, async () => Promise.reject(new Error('boom'))];
+    const { agent } = fakeAgent(() => replies.shift()!());
+    await agent.chat('+913333333333', 'hi');
+    const history = () => (agent as any).chats.get('+913333333333').history;
+    const length = history().length;
+
+    expect(await agent.chat('+913333333333', 'any slots?')).toMatch(/could not process/);
+    expect(history().length).toBe(length);
+  });
+
+  it('gives up after 12 seconds and rolls history back', async () => {
+    vi.useFakeTimers();
+    try {
+      const replies = [async () => toolCall, () => new Promise(() => {})];
+      const { agent } = fakeAgent(() => replies.shift()!());
+      const reply = agent.chat('+914444444444', 'any slots?');
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(await reply).toMatch(/took too long/);
+      expect((agent as any).chats.get('+914444444444').history.length).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('knowledge base', () => {
+  const entries = defaultBusiness.knowledge!;
+
+  it('has 8 demo entries of 60 to 120 words', () => {
+    expect(entries).toHaveLength(8);
+    for (const e of entries) {
+      const count = e.text.split(/\s+/).length;
+      expect(count, e.title).toBeGreaterThanOrEqual(60);
+      expect(count, e.title).toBeLessThanOrEqual(120);
+    }
+  });
+
+  it('finds the right entry and returns nothing for nonsense', () => {
+    expect(searchKnowledge(entries, 'Do you accept Star Health insurance?')[0].title).toBe('Accepted insurance and cashless process');
+    expect(searchKnowledge(entries, 'root canal aftercare')[0].title).toBe('Root canal aftercare');
+    expect(searchKnowledge(entries, 'root canal').length).toBeLessThanOrEqual(3);
+    expect(searchKnowledge(entries, 'zzqx blorp')).toEqual([]);
+    expect(searchKnowledge(entries, 'what is the')).toEqual([]);
+  });
+
+  it('is a tool that says what to do when nothing is found', async () => {
+    const store = new StoreService();
+    store.setBusiness(structuredClone(defaultBusiness));
+    const ctx = { store, conversation: store.createConversation('whatsapp', 'inbound'), channel: 'whatsapp' as const };
+    const found: any = await runTool('search_knowledge', { query: 'parking directions' }, ctx);
+    expect(found.results[0].title).toBe('Parking and directions');
+    const none: any = await runTool('search_knowledge', { query: 'zzqx blorp' }, ctx);
+    expect(none).toEqual({ results: [], note: 'Nothing found. Say you will check with staff and offer take_message.' });
+  });
+});
+
+describe('old db files', () => {
+  // Own file and fake timers, so the shared test db is not touched.
+  function loadOld(business: Record<string, unknown>) {
+    const saved = config.dataFile;
+    config.dataFile = 'dist/test-old-db.json';
+    vi.useFakeTimers();
+    try {
+      mkdirSync('dist', { recursive: true });
+      writeFileSync(config.dataFile, JSON.stringify({ business, bookings: [], conversations: [], followUps: [] }));
+      const store = new StoreService();
+      vi.runAllTimers(); // runs the debounced write
+      return { store, onDisk: JSON.parse(readFileSync(config.dataFile, 'utf8')) };
+    } finally {
+      vi.useRealTimers();
+      rmSync('dist/test-old-db.json', { force: true });
+      config.dataFile = saved;
+    }
+  }
+
+  it('gives the 8 default knowledge entries to a db saved without "knowledge"', () => {
+    const { knowledge, ...old } = structuredClone(defaultBusiness);
+    const { store, onDisk } = loadOld(old);
+    expect(store.getBusiness().knowledge).toEqual(defaultBusiness.knowledge);
+    expect(store.getBusiness().knowledge).toHaveLength(8);
+    expect(onDisk.business.knowledge).toHaveLength(8);
+  });
+
+  it('fills only missing fields and never overwrites existing ones', () => {
+    const old: Record<string, unknown> = { ...structuredClone(defaultBusiness), name: 'My Clinic', knowledge: 'bad' };
+    delete old.policies;
+    delete old.greeting;
+    const { store } = loadOld(old);
+    const b = store.getBusiness();
+    expect(b.name).toBe('My Clinic');
+    expect(b.policies).toEqual(defaultBusiness.policies);
+    expect(b.greeting).toBe(defaultBusiness.greeting);
+    expect(b.knowledge).toHaveLength(8);
+
+    const owner = [{ title: 'Mine', text: 'Owner entry' }];
+    expect(loadOld({ ...structuredClone(defaultBusiness), knowledge: owner }).store.getBusiness().knowledge).toEqual(owner);
+    expect(loadOld({ ...structuredClone(defaultBusiness), knowledge: [] }).store.getBusiness().knowledge).toEqual([]);
+  });
+});
+
 describe('economics', () => {
   it('prices a phone call and beats a receptionist', () => {
     const store = new StoreService();
@@ -121,6 +408,42 @@ describe('economics', () => {
     expect(usd).toBeLessThan(0.1);
     const r = economicsReport([c]);
     expect(r.monthly.aiCostInr).toBeLessThan(r.monthly.receptionistCostInr);
+  });
+
+  it('prices summary tokens at text rates and accepts old data without them', () => {
+    const c = new StoreService().createConversation('browser', 'inbound');
+    c.usage = { audioInTokens: 0, audioOutTokens: 0, textInTokens: 0, textOutTokens: 0 };
+    expect(estimateCostUsd(c)).toBe(0);
+    c.usage.summaryInTokens = 1_000_000;
+    c.usage.summaryOutTokens = 1_000_000;
+    expect(estimateCostUsd(c)).toBeCloseTo(config.pricing.textInputPerMTok + config.pricing.textOutputPerMTok);
+  });
+
+  it('gives the resolution rate and cost per resolved conversation, skipping old data', () => {
+    const store = new StoreService();
+    const p = { ...config.pricing, usdToInr: 100 };
+    const make = (costUsd: number, summary?: object) => {
+      const c = store.createConversation('whatsapp', 'inbound');
+      c.costUsd = costUsd;
+      c.summary = summary as any;
+      return c;
+    };
+    const old = [make(5), make(5, { summary: 'old', intent: 'booking' })];
+    expect(economicsReport(old, p).measured).toMatchObject({ resolutionRatePct: null, costPerResolvedInr: null });
+    expect(economicsReport([make(0.01, { resolved: false })], p).measured).toMatchObject({ resolutionRatePct: 0, costPerResolvedInr: null });
+
+    const mixed = [make(0.01, { resolved: true }), make(0.02, { resolved: true }), make(0.03, { resolved: false }), ...old];
+    expect(economicsReport(mixed, p).measured).toMatchObject({ resolutionRatePct: 67, costPerResolvedInr: 3 });
+  });
+
+  it('compares the AI with three shifts for a 24/7 desk', () => {
+    expect(config.pricing.receptionistShifts24x7).toBe(Number(process.env.RECEPTIONIST_SHIFTS_24X7 || 3));
+    const p = { ...config.pricing, receptionistMonthlyInr: 18000, receptionistShifts24x7: 3 };
+    const r = economicsReport([], p);
+    expect(r.allDay.humanInr).toBe(54000);
+    expect(r.allDay.aiInr).toBe(r.monthly.aiCostInr);
+    expect(r.allDay.savingInr).toBe(54000 - r.allDay.aiInr);
+    expect(r.allDay.savingPct).toBe(Math.round((r.allDay.savingInr / 54000) * 100));
   });
 
   it('adds telephony to browser calls when projecting a phone desk', () => {
@@ -138,6 +461,49 @@ describe('economics', () => {
   });
 });
 
+describe('insights', () => {
+  const make = (startedAt: string, intent: string, language: string, sentiment: string, extra: object = {}) => ({
+    id: startedAt,
+    channel: 'phone' as const,
+    direction: 'inbound' as const,
+    customerPhone: '+919876543210',
+    startedAt,
+    transcript: [{ role: 'customer' as const, text: 'I am Ravi, 9876543210', at: startedAt }],
+    toolCalls: [],
+    usage: { audioInTokens: 0, audioOutTokens: 0, textInTokens: 0, textOutTokens: 0 },
+    summary: { summary: 'Ravi called', intent, outcome: 'done', language, followUpNeeded: false, sentiment: sentiment as any },
+    ...extra,
+  });
+  const fixture = [
+    make('2027-01-06T04:35:00Z', 'Booking', 'Telugu', 'positive', { latencyMs: [600, 800] }), // 10:05 IST
+    make('2027-01-06T04:50:00Z', 'booking', 'Hindi', 'neutral'), // 10:20 IST
+    make('2027-01-06T12:00:00Z', 'complaint 9876543210', 'telugu', 'negative', {
+      handoff: { reason: 'Ravi is upset', urgency: 'high', at: '', transferred: false },
+    }),
+    make('2027-01-07T12:00:00Z', 'enquiry', 'English', 'neutral', { transcript: [], summary: undefined }), // nobody spoke
+  ];
+  const followUps = [{ id: '1', name: 'Ravi', phone: '9876543210', message: 'call Ravi', reason: 'handoff' as const, done: false, createdAt: '' }];
+
+  it('counts themes without any phone number or name', () => {
+    const r = insights(fixture, followUps, 'Asia/Kolkata');
+    expect(r).toEqual({
+      conversations: 3,
+      intents: [{ label: 'booking', count: 2 }, { label: 'complaint', count: 1 }],
+      languages: [{ label: 'telugu', count: 2 }, { label: 'hindi', count: 1 }],
+      sentiment: [{ label: 'negative', count: 1 }, { label: 'neutral', count: 1 }, { label: 'positive', count: 1 }],
+      handoffRatePct: 33,
+      followUpReasons: [{ label: 'handoff', count: 1 }],
+      busiestHour: { hour: 10, count: 2 },
+      avgLatencyMs: 700,
+    });
+    expect(JSON.stringify(r)).not.toMatch(/Ravi|9876543210|phone|name/i);
+  });
+
+  it('handles no data', () => {
+    expect(insights([])).toMatchObject({ conversations: 0, handoffRatePct: 0, busiestHour: null, avgLatencyMs: null, intents: [] });
+  });
+});
+
 describe('prompt', () => {
   it('includes business data, language rule and outbound reminder', () => {
     const p = buildSystemPrompt(defaultBusiness, {
@@ -150,5 +516,16 @@ describe('prompt', () => {
     expect(p).toContain("customer's language");
     expect(p).toContain('remind Ravi');
     expect(p).toContain('transfer_to_human');
+    expect(p).toContain('search_knowledge');
+    expect(p).not.toContain(defaultBusiness.knowledge![0].text);
+  });
+
+  it('asks browser callers for their number and greets outbound calls in the first language', () => {
+    const rule = 'On the browser channel';
+    expect(buildSystemPrompt(defaultBusiness, { channel: 'browser', direction: 'inbound' })).toContain(rule);
+    expect(buildSystemPrompt(defaultBusiness, { channel: 'phone', direction: 'inbound' })).not.toContain(rule);
+    const outbound = { channel: 'phone' as const, direction: 'outbound' as const };
+    expect(kickoffMessage({ ...defaultBusiness, languages: ['Tamil', 'English'] }, outbound)).toContain('in Tamil or English');
+    expect(kickoffMessage({ ...defaultBusiness, languages: ['English'] }, outbound)).toContain('in English and');
   });
 });

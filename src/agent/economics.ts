@@ -10,21 +10,38 @@ export function estimateCostUsd(c: Conversation, p = config.pricing): number {
   const ai = isVoice
     ? (u.audioInTokens * p.liveInputPerMTokAudio +
         u.audioOutTokens * p.liveOutputPerMTokAudio) / M +
-      // Live text tokens (prompt, tools) + summary call on the cheap text model
+      // Live text tokens (prompt, tools)
       (u.textInTokens * p.liveInputPerMTokText + u.textOutTokens * p.liveOutputPerMTokText) / M
     : (u.textInTokens * p.textInputPerMTok + u.textOutTokens * p.textOutputPerMTok) / M;
+  // The summary runs on the cheap text model for every channel.
+  const summary = ((u.summaryInTokens ?? 0) * p.textInputPerMTok + (u.summaryOutTokens ?? 0) * p.textOutputPerMTok) / M;
   const minutes = c.channel === 'phone' ? Math.ceil((c.durationSec ?? 0) / 60) : 0;
-  return round(ai + minutes * p.telephonyPerMinUsd, 5);
+  return round(ai + summary + minutes * p.telephonyPerMinUsd, 5);
+}
+
+/** Average and 90th percentile (nearest rank). Null when there is no data. */
+export function latencyStats(values: number[]): { avgMs: number | null; p90Ms: number | null } {
+  if (!values.length) return { avgMs: null, p90Ms: null };
+  const sorted = [...values].sort((a, b) => a - b);
+  return {
+    avgMs: Math.round(sorted.reduce((a, b) => a + b, 0) / sorted.length),
+    p90Ms: sorted[Math.ceil(sorted.length * 0.9) - 1],
+  };
 }
 
 export interface EconomicsReport {
   measured: {
+    avgLatencyMs: number | null;
+    p90LatencyMs: number | null;
     voiceCalls: number;
     chats: number;
     avgVoiceCallMin: number;
     avgCostPerVoiceCallInr: number;
     avgCostPerChatInr: number;
     avgCostPerVoiceMinInr: number;
+    /** Voice and WhatsApp conversations whose summary says resolved or not. Null when there are none. */
+    resolutionRatePct: number | null;
+    costPerResolvedInr: number | null;
   };
   /** Planning model: what one month costs at the receptionist's call volume. */
   monthly: {
@@ -37,6 +54,8 @@ export interface EconomicsReport {
     costPerCallAiInr: number;
     costPerCallHumanInr: number;
   };
+  /** The same month, with the desk staffed by people day and night. */
+  allDay: { humanInr: number; aiInr: number; savingInr: number; savingPct: number };
   assumptions: Record<string, number | string>;
 }
 
@@ -54,7 +73,12 @@ export function economicsReport(conversations: Conversation[], p = config.pricin
 
   const voiceMin = voice.map((c) => Math.max((c.durationSec ?? 0) / 60, 0.25));
   // The plan is a phone desk, so calls without a phone line (browser) get the telephony rate added.
-  const voiceCost = voice.map((c, i) => (c.costUsd ?? 0) + (c.channel === 'phone' ? 0 : voiceMin[i] * p.telephonyPerMinUsd));
+  const deskCost = (c: Conversation) =>
+    (c.costUsd ?? 0) + (c.channel === 'browser' ? Math.max((c.durationSec ?? 0) / 60, 0.25) * p.telephonyPerMinUsd : 0);
+  const voiceCost = voice.map(deskCost);
+  // Summaries without a `resolved` value are left out: we do not know how they ended.
+  const judged = conversations.filter((c) => typeof c.summary?.resolved === 'boolean');
+  const resolved = judged.filter((c) => c.summary?.resolved).length;
   const measuredPerMinUsd = sum(voiceMin) ? sum(voiceCost) / sum(voiceMin) : 0;
   const modelPerMinUsd = modelCostPerMinuteUsd(p);
   const perMinUsd = voice.length >= 3 ? measuredPerMinUsd : modelPerMinUsd;
@@ -63,15 +87,22 @@ export function economicsReport(conversations: Conversation[], p = config.pricin
   const calls = p.receptionistCallsPerMonth;
   const aiCostInr = calls * avgCallMin * perMinUsd * p.usdToInr;
   const human = p.receptionistMonthlyInr;
+  const allDayHuman = human * p.receptionistShifts24x7;
+  const latency = latencyStats(conversations.filter((c) => c.channel !== 'whatsapp').flatMap((c) => c.latencyMs ?? []));
 
   return {
     measured: {
+      avgLatencyMs: latency.avgMs,
+      p90LatencyMs: latency.p90Ms,
       voiceCalls: voice.length,
       chats: chats.length,
       avgVoiceCallMin: round(avg(voiceMin), 2),
       avgCostPerVoiceCallInr: round(avg(voiceCost) * p.usdToInr, 2),
       avgCostPerChatInr: round(avg(chats.map((c) => c.costUsd ?? 0)) * p.usdToInr, 3),
       avgCostPerVoiceMinInr: round(measuredPerMinUsd * p.usdToInr, 2),
+      resolutionRatePct: judged.length ? Math.round((resolved / judged.length) * 100) : null,
+      // All their cost, including the unresolved ones, shared over the resolved ones.
+      costPerResolvedInr: resolved ? round((sum(judged.map(deskCost)) * p.usdToInr) / resolved, 2) : null,
     },
     monthly: {
       calls,
@@ -83,7 +114,14 @@ export function economicsReport(conversations: Conversation[], p = config.pricin
       costPerCallAiInr: round(aiCostInr / calls, 2),
       costPerCallHumanInr: round(human / calls, 2),
     },
+    allDay: {
+      humanInr: allDayHuman,
+      aiInr: Math.round(aiCostInr),
+      savingInr: Math.round(allDayHuman - aiCostInr),
+      savingPct: allDayHuman ? Math.round(((allDayHuman - aiCostInr) / allDayHuman) * 100) : 0,
+    },
     assumptions: {
+      receptionistShifts24x7: p.receptionistShifts24x7,
       source: voice.length >= 3 ? 'measured from your calls' : 'planning model (fewer than 3 calls recorded)',
       costPerMinInr: round(perMinUsd * p.usdToInr, 2),
       modelCostPerMinInr: round(modelPerMinUsd * p.usdToInr, 2),

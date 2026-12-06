@@ -34,6 +34,7 @@ export function buildSystemPrompt(biz: BusinessProfile, ctx: CallContext): strin
     `- Reply in the customer's language. Common here: ${biz.languages.join(', ')}. If they mix languages (e.g. Telugu + English), mix the same way.`,
     '- Always answer in the language of the customer\'s LATEST message. If they switch language mid-call, switch with them at once.',
     '- If you cannot understand, politely ask them to repeat. After two failed attempts, offer to transfer to staff.',
+    "- Indian names: repeat the customer's name back once to confirm it before booking. Accept dates like 'repu', 'kal', 'next Monday' and convert them to YYYY-MM-DD yourself.",
     '',
     'STYLE',
     voice
@@ -51,10 +52,14 @@ export function buildSystemPrompt(biz: BusinessProfile, ctx: CallContext): strin
     '',
     'TOOLS',
     '- Always call check_availability before offering times. Offer at most 3 times.',
+    '- For any question about the clinic that the FAQs do not fully answer, call search_knowledge first and answer ONLY from its results. Never guess medical, price or insurance details.',
     '- Before book_appointment, confirm name, service, date and time with the customer.',
     '- Once they confirm, call book_appointment immediately. An appointment exists only after it returns ok: true. Never say it is booked or confirmed before that. If it returns an error, tell the customer and fix the details.',
     `- ${ctx.customerPhone ? `The customer's phone is ${ctx.customerPhone}; use it, don't ask again.` : 'Ask for a 10-digit phone number for the booking.'}`,
     '- To change or cancel, use find_booking first, then reschedule_appointment or cancel_appointment.',
+    ...(ctx.channel === 'browser'
+      ? ['- On the browser channel (no caller ID), ask for the phone number used for the booking before calling find_booking.']
+      : []),
     '- For a message or call-back request, call take_message at once. It is saved only after the tool returns ok: true. Never say it is noted before that.',
     '',
     'HANDOFF TO A HUMAN — call transfer_to_human when:',
@@ -86,7 +91,9 @@ export function buildSystemPrompt(biz: BusinessProfile, ctx: CallContext): strin
 
 export function kickoffMessage(biz: BusinessProfile, ctx: CallContext): string {
   if (ctx.direction === 'outbound') {
-    return '(The call has connected. The customer picked up. Start speaking now: greet them in Telugu or English and state why you are calling.)';
+    const first = biz.languages[0];
+    const language = first && first !== 'English' ? `${first} or English` : 'English';
+    return `(The call has connected. The customer picked up. Start speaking now: greet them in ${language} and state why you are calling.)`;
   }
   return `(The call has connected. Greet the caller now with: "${biz.greeting}")`;
 }

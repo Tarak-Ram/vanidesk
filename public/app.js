@@ -59,7 +59,7 @@ async function loadStatus() {
 }
 
 /* ---------- live call (browser) ---------- */
-const call = { ws: null, ctx: null, stream: null, node: null, playHead: 0, sources: new Set(), partial: {} };
+const call = { ws: null, ctx: null, stream: null, node: null, playHead: 0, sources: new Set(), partial: {}, latency: [] };
 
 $('#callBtn').addEventListener('click', () => (call.ws ? stopCall() : startCall()));
 $('#typeForm').addEventListener('submit', (e) => {
@@ -74,6 +74,8 @@ $('#typeForm').addEventListener('submit', (e) => {
 async function startCall() {
   $('#transcript').innerHTML = '';
   $('#handoffBanner').classList.add('hidden');
+  call.latency = [];
+  $('#latency').classList.add('hidden');
   setState('Connecting…');
   try {
     call.stream = await navigator.mediaDevices.getUserMedia({
@@ -147,7 +149,7 @@ function onEvent(e) {
       break;
     case 'tool':
       finishPartial('customer');
-      addMsg('tool', `<code>${esc(e.name)}</code> ${esc(shortArgs(e.args))}`, true);
+      addMsg('tool', toolLine(e.name, e.args, e.titles), true);
       break;
     case 'handoff': {
       const b = $('#handoffBanner');
@@ -156,6 +158,9 @@ function onEvent(e) {
       loadStatus();
       break;
     }
+    case 'latency':
+      showLatency(e);
+      break;
     case 'ended':
       setState('Call ended — summary is in Conversations');
       cleanup();
@@ -166,6 +171,18 @@ function onEvent(e) {
       cleanup();
       break;
   }
+}
+
+const average = (xs) => Math.round(xs.reduce((a, b) => a + b, 0) / xs.length);
+
+/* Response time badge: green under 1 s, amber under 2 s, red above. */
+function showLatency({ ms, afterTool }) {
+  call.latency.push(ms);
+  const el = $('#latencyLast');
+  el.className = 'badge ' + (ms < 1000 ? 'on' : ms < 2000 ? 'warn' : 'off');
+  el.textContent = `Response: ${ms} ms${afterTool ? ' (after a lookup)' : ''}`;
+  $('#latencyAvg').textContent = `Avg this call: ${average(call.latency)} ms`;
+  $('#latency').classList.remove('hidden');
 }
 
 function playPcm(buf) {
@@ -220,6 +237,11 @@ function addMsg(role, text, html = false) {
 const scrollT = () => ($('#transcript').scrollTop = 1e9);
 const setState = (s) => ($('#callState').textContent = s);
 const shortArgs = (a) => Object.entries(a || {}).map(([k, v]) => `${k}=${v}`).join(', ');
+/* A tool line in a transcript. A knowledge lookup shows which entries the answer came from. */
+const toolLine = (name, args, titles) => {
+  if (name !== 'search_knowledge') return `<code>${esc(name)}</code> ${esc(shortArgs(args))}`;
+  return titles?.length ? `📚 Grounded in: ${esc(titles.join(', '))}` : `📚 Nothing in the knowledge base for “${esc(args?.query)}”`;
+};
 
 /* ---------- bookings ---------- */
 loaders.bookings = async () => {
@@ -251,6 +273,10 @@ loaders.bookings = async () => {
 };
 
 /* ---------- conversations ---------- */
+/* Sentiment dot and outcome label, when the summary has them. */
+const mood = (s) =>
+  (s?.sentiment ? `<span class="dot ${esc(s.sentiment)}" role="img" aria-label="${esc(s.sentiment)} sentiment" title="${esc(s.sentiment)} sentiment"></span>` : '') +
+  (typeof s?.resolved === 'boolean' ? `<span class="tag ${s.resolved ? 'booked' : 'needs-staff'}">${s.resolved ? 'Resolved' : 'Needs staff'}</span>` : '');
 loaders.conversations = async () => {
   const list = await api('/conversations');
   const icon = { browser: '🖥️', phone: '📞', whatsapp: '💬' };
@@ -260,7 +286,7 @@ loaders.conversations = async () => {
           (c) => `<div class="row clickable" data-id="${c.id}"><div class="main">
             <div class="title">${icon[c.channel] || ''} ${esc(c.summary?.intent || c.channel)} ${c.direction === 'outbound' ? '· outbound' : ''}</div>
             <div class="sub">${fmtTime(c.startedAt)} · ${c.durationSec ? Math.round(c.durationSec) + 's' : c.endedAt ? '' : 'live'} · ${esc(c.summary?.summary || c.lastLine || '')}</div>
-          </div>${c.handoff ? `<span class="tag ${c.handoff.urgency}">handoff</span>` : ''}</div>`,
+          </div><div class="tags">${mood(c.summary)}${c.handoff ? `<span class="tag ${c.handoff.urgency}">handoff</span>` : ''}</div></div>`,
         )
         .join('')
     : '<p class="empty">No conversations yet.</p>';
@@ -269,7 +295,13 @@ loaders.conversations = async () => {
 
 async function showConversation(id) {
   $$('#conversations .row').forEach((r) => r.classList.toggle('selected', r.dataset.id === id));
-  const c = await api('/conversations/' + id);
+  let c;
+  try {
+    c = await api('/conversations/' + id); // needs the PIN; api() asks for it and retries
+  } catch (e) {
+    $('#conversationDetail').innerHTML = '<p class="empty">Enter the owner PIN to read this conversation.</p>';
+    return toast(e.message);
+  }
   if (!c) return;
   const s = c.summary;
   $('#conversationDetail').innerHTML = `
@@ -279,13 +311,45 @@ async function showConversation(id) {
       <dt>Customer</dt><dd>${esc(c.customerPhone || '—')}</dd>
       <dt>When</dt><dd>${fmtTime(c.startedAt)} · ${c.durationSec ?? '—'}s</dd>
       ${s ? `<dt>Summary</dt><dd>${esc(s.summary)}</dd><dt>Outcome</dt><dd>${esc(s.outcome)}</dd><dt>Language</dt><dd>${esc(s.language)}</dd>` : ''}
+      ${mood(s) ? `<dt>Result</dt><dd class="tags">${mood(s)} ${s.sentiment ? esc(s.sentiment) : ''}</dd>` : ''}
       ${c.handoff ? `<dt>Handoff</dt><dd>${esc(c.handoff.urgency)} — ${esc(c.handoff.reason)} ${c.handoff.transferred ? '(transferred live)' : '(follow-up created)'}</dd>` : ''}
       <dt>Cost</dt><dd>${c.costUsd != null ? inr(c.costUsd * 85) + ' (est.)' : '—'}</dd>
+      ${c.latencyMs?.length ? `<dt>Speed</dt><dd>Avg response time: ${average(c.latencyMs)} ms (${c.latencyMs.length} turns)</dd>` : ''}
     </dl>
     <div class="transcript">${c.transcript
       .map((l) => `<div class="msg ${l.role}">${esc(l.text)}</div>`)
-      .join('')}${c.toolCalls.map((t) => `<div class="msg tool"><code>${esc(t.name)}</code> ${esc(shortArgs(t.args))}</div>`).join('')}</div>`;
+      .join('')}${c.toolCalls.map((t) => `<div class="msg tool">${toolLine(t.name, t.args, t.result?.results?.map((r) => r.title))}</div>`).join('')}</div>`;
 }
+
+/* ---------- insights ---------- */
+const barCard = (title, rows) => {
+  const max = Math.max(1, ...rows.map((r) => r.count));
+  const bars = rows
+    .map(
+      (r) => `<div class="bar"><span class="cap">${esc(r.label)}</span><div class="track"><div class="fill" style="width:${(r.count / max) * 100}%;background:var(--brand)"></div></div><b>${r.count}</b></div>`,
+    )
+    .join('');
+  return `<div class="card"><h2>${title}</h2>${bars ? `<div class="bars">${bars}</div>` : '<p class="note">No data yet.</p>'}</div>`;
+};
+const hourRange = (h) => `${String(h).padStart(2, '0')}:00–${String((h + 1) % 24).padStart(2, '0')}:00`;
+
+loaders.insights = async () => {
+  const i = await api('/insights');
+  $('#insights').innerHTML = i.conversations
+    ? `<div class="stats">
+        <div class="stat"><div class="label">Conversations</div><div class="value">${i.conversations}</div></div>
+        <div class="stat"><div class="label">Handoff rate</div><div class="value">${i.handoffRatePct}%</div></div>
+        <div class="stat"><div class="label">Busiest hour</div><div class="value">${i.busiestHour ? hourRange(i.busiestHour.hour) : '—'}</div></div>
+        <div class="stat"><div class="label">Avg response time</div><div class="value">${i.avgLatencyMs != null ? i.avgLatencyMs + ' ms' : '—'}</div></div>
+      </div>
+      <div class="cards">
+        ${barCard('Why customers contact us', i.intents)}
+        ${barCard('Languages', i.languages)}
+        ${barCard('Sentiment', i.sentiment)}
+        ${barCard('Follow-ups by type', i.followUpReasons)}
+      </div>`
+    : '<p class="empty">No conversations yet. Make a test call first.</p>';
+};
 
 /* ---------- follow-ups ---------- */
 loaders.followups = async () => {
@@ -311,10 +375,16 @@ loaders.followups = async () => {
 
 /* ---------- economics ---------- */
 loaders.economics = async () => {
-  const e = await api('/economics');
+  const [e, biz] = await Promise.all([api('/economics'), api('/business')]);
   const m = e.monthly;
+  const a = e.allDay;
   const max = Math.max(m.receptionistCostInr, m.aiCostInr);
   $('#economics').innerHTML = `
+    <div class="card headline">
+      <h2>24/7 front desk in ${biz.languages.length} languages: AI ${inr(a.aiInr)} vs ${inr(a.humanInr)} for ${esc(e.assumptions.receptionistShifts24x7)} shifts (${Math.abs(a.savingPct)}% ${a.savingPct >= 0 ? 'less' : 'more'})</h2>
+      <p class="note">Per month, for the same ${m.calls.toLocaleString('en-IN')} calls. One receptionist per shift at ${inr(m.receptionistCostInr)} a month.</p>
+    </div>
+    <h3 class="section-title">Against one daytime receptionist</h3>
     <div class="stats">
       <div class="stat"><div class="label">AI front desk / month</div><div class="value">${inr(m.aiCostInr)}</div></div>
       <div class="stat"><div class="label">Receptionist / month</div><div class="value">${inr(m.receptionistCostInr)}</div></div>
@@ -334,6 +404,9 @@ loaders.economics = async () => {
       <dl class="kv">
         <dt>Voice calls</dt><dd>${e.measured.voiceCalls} · avg ${e.measured.avgVoiceCallMin} min · ${inr(e.measured.avgCostPerVoiceCallInr)} per call · ${inr(e.measured.avgCostPerVoiceMinInr)}/min (with telephony)</dd>
         <dt>WhatsApp chats</dt><dd>${e.measured.chats} · ${inr(e.measured.avgCostPerChatInr)} per chat</dd>
+        <dt>Resolved without staff</dt><dd>${e.measured.resolutionRatePct != null ? e.measured.resolutionRatePct + '%' : '— (no summarised conversations yet)'}</dd>
+        <dt>Cost per resolved conversation</dt><dd>${e.measured.costPerResolvedInr != null ? inr(e.measured.costPerResolvedInr) : '—'}</dd>
+        <dt>Response time</dt><dd>${e.measured.avgLatencyMs != null ? `avg ${e.measured.avgLatencyMs} ms · 90% within ${e.measured.p90LatencyMs} ms (voice, measured at the server)` : '— (no voice turns timed yet)'}</dd>
       </dl>
     </div>`;
 };
@@ -367,18 +440,25 @@ loaders.setup = async () => {
       ${b.faqs.map(faqRow).join('')}
       <button type="button" class="ghost small" id="addFaq">+ Add FAQ</button>
     </fieldset>
+    <fieldset id="kbSet"><legend>Knowledge base <span class="note">(searched when a question is not in the FAQs; up to 30 entries)</span></legend>
+      ${(b.knowledge || []).map(kbRow).join('')}
+      <button type="button" class="ghost small" id="addKb">+ Add entry</button>
+    </fieldset>
     <fieldset><legend>Rules for the agent (one per line)</legend>
       <textarea name="policies" rows="4" aria-label="Rules for the agent, one per line">${esc(b.policies.join('\n'))}</textarea>
     </fieldset>`;
   $('#addSvc').onclick = () => $('#addSvc').insertAdjacentHTML('beforebegin', svcRow({ name: '', durationMin: 30 }));
   $('#addFaq').onclick = () => $('#addFaq').insertAdjacentHTML('beforebegin', faqRow({ q: '', a: '' }));
+  $('#addKb').onclick = () => $('#addKb').insertAdjacentHTML('beforebegin', kbRow({ title: '', text: '' }));
   f.onclick = (e) => e.target.matches('[data-del]') && e.target.parentElement.remove();
 };
 const svcRow = (s) =>
   `<div class="line-row svc"><input placeholder="Service" aria-label="Service name" data-k="name" value="${esc(s.name)}"/><input type="number" placeholder="Minutes" aria-label="Duration in minutes" data-k="durationMin" value="${esc(s.durationMin)}"/><input type="number" placeholder="Price ₹" aria-label="Price in rupees" data-k="priceInr" value="${esc(s.priceInr)}"/><button type="button" class="ghost small" aria-label="Remove" data-del>✕</button></div>`;
 const faqRow = (q) =>
   `<div class="line-row"><input placeholder="Question" aria-label="Question" data-k="q" value="${esc(q.q)}"/><input placeholder="Answer" aria-label="Answer" data-k="a" value="${esc(q.a)}"/><button type="button" class="ghost small" aria-label="Remove" data-del>✕</button></div>`;
-const toRanges = (r = []) => r.reduce((out, t, i) => (i % 2 ? out.slice(0, -1).concat(out.at(-1) + '-' + t) : out.concat(t)), []).join(', ');
+const kbRow = (k) =>
+  `<div class="kb-row"><input placeholder="Title" aria-label="Knowledge title" data-k="title" value="${esc(k.title)}"/><button type="button" class="ghost small" aria-label="Remove" data-del>✕</button><textarea rows="4" maxlength="2000" placeholder="What the agent should know" aria-label="Knowledge text" data-k="text">${esc(k.text)}</textarea></div>`;
+const toRanges =(r = []) => r.reduce((out, t, i) => (i % 2 ? out.slice(0, -1).concat(out.at(-1) + '-' + t) : out.concat(t)), []).join(', ');
 const fromRanges = (s) =>
   s.split(',').map((x) => x.trim()).filter(Boolean).flatMap((x) => x.split('-').map((t) => t.trim().padStart(5, '0')));
 
@@ -403,6 +483,9 @@ $('#saveBiz').addEventListener('click', async () => {
     services: rows('#svcSet').filter((s) => s.name),
     faqs: rows('#faqSet').filter((q) => q.q && q.a),
     policies: v('policies').split('\n').map((x) => x.trim()).filter(Boolean),
+    knowledge: $$('#kbSet .kb-row', f)
+      .map((r) => ({ title: $('[data-k="title"]', r).value.trim(), text: $('[data-k="text"]', r).value.trim() }))
+      .filter((k) => k.title && k.text),
   };
   try {
     await api('/business', { method: 'PUT', body: JSON.stringify(body) });

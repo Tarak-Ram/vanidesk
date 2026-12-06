@@ -153,9 +153,14 @@ The prototype keeps data in a JSON file, which resets on every redeploy. Firesto
 
 ## Security
 
-- Changing anything through the dashboard API needs the owner PIN (`DEMO_PIN`). With no PIN set, a production server refuses all changes.
+- Changing anything through the dashboard API, or reading a full conversation, needs the owner PIN (`DEMO_PIN`). With no PIN set, a production server refuses both.
+- On the phone and WhatsApp, a customer can only see and change bookings under their own number. The browser demo has no caller ID, so it asks for the booking's phone number (this is not proof of identity).
 - Phone fields in API responses are masked.
-- **Prototype limits:** names and transcripts are readable without a PIN, and the voice WebSockets are open. Use invented data only.
+- **Voice cost guards** (set in `.env`):
+  - `MAX_CONCURRENT_CALLS` (default 3): further callers are told the lines are busy (browser) or are hung up on (phone).
+  - `MAX_CALL_SECONDS` (default 300): the agent then says goodbye and hangs up.
+  - `STREAM_TOKEN`: the secret that `/ws/twilio` requires. A random value is made at each start if empty; set it if you run more than one instance.
+- **Prototype limits:** names, bookings, conversation summaries and last lines are readable without a PIN, and the browser voice socket (`/ws/browser`) is open to anyone, within the limits above. Use invented data only.
 
 ## How it's built
 
